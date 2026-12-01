@@ -28,6 +28,8 @@ export interface IdentityBindingInput {
   syntheticDomain: string;
   /** Normalises a forwarded email exactly as the User lookup does. */
   normalizeEmail: (raw: string) => string;
+  /** The normalised email was built by Outline from a bare header value. */
+  emailSynthesised: boolean;
 }
 
 /**
@@ -73,10 +75,11 @@ export function tokenUsername(claims: JwtPayload): string {
  * 1. the forwarded mPass id equals the token's username;
  * 2. when the token carries an `email` claim (an id token), the forwarded
  *    email equals it;
- * 3. a forwarded email on the synthetic domain whose local part looks like
- *    an mPass id (non-empty, ASCII digits only) is `<username>@<domain>`.
- *    Any other address on that domain is a real one and is bound by the
- *    first two checks alone.
+ * 3. a synthetic email is `<username>@<domain>`. An email is synthetic when
+ *    Outline built it from a bare header value, or when it is on the
+ *    synthetic domain with a local part that looks like an mPass id
+ *    (non-empty, ASCII digits only). Any other address on that domain is a
+ *    real one and is bound by the first two checks alone.
  *
  * A real email forwarded with an access token, which has no email claim, is
  * bound only through the username: Outline still trusts the proxy overlay to
@@ -90,6 +93,7 @@ export function identityBindingRejection({
   headers,
   syntheticDomain,
   normalizeEmail,
+  emailSynthesised,
 }: IdentityBindingInput): IdentityBindingRejection | undefined {
   const forwarded = forwardedMpassId(headers);
   if ("rejection" in forwarded) {
@@ -106,10 +110,8 @@ export function identityBindingRejection({
   if (hasEmailClaim(claims) && normalizeEmail(claims.email) !== email) {
     return "email_mismatch";
   }
-  if (
-    isSyntheticFor(email, syntheticDomain) &&
-    !isSyntheticEmailOf(email, username)
-  ) {
+  const synthetic = emailSynthesised || isSyntheticFor(email, syntheticDomain);
+  if (synthetic && !isSyntheticEmailOf(email, username)) {
     return "synthetic_mismatch";
   }
   return undefined;

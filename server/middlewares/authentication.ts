@@ -301,6 +301,12 @@ export function parseAuthentication(
  */
 function normalizeProxyEmail(raw: string): string {
   const trimmed = raw.toLowerCase().trim();
+  return isEmailShaped(trimmed)
+    ? trimmed
+    : `${trimmed.split("@")[0]}@${env.DEFAULT_EMAIL_DOMAIN}`;
+}
+
+function isEmailShaped(trimmed: string): boolean {
   // Use indexOf instead of a regex to avoid polynomial backtracking on
   // uncontrolled input while preserving the original regex's semantics:
   // (a) local part exists, (b) exactly one "@", (c) at least one char
@@ -308,15 +314,17 @@ function normalizeProxyEmail(raw: string): string {
   // Embedded whitespace is also rejected (matching [^\s@]+ behaviour).
   const atIdx = trimmed.indexOf("@");
   const dotIdx = trimmed.indexOf(".", atIdx + 1);
-  const isEmailShaped =
+  return (
     atIdx > 0 &&
     trimmed.indexOf("@", atIdx + 1) === -1 &&
     !/\s/.test(trimmed) &&
     dotIdx > atIdx + 1 &&
-    dotIdx < trimmed.length - 1;
-  return isEmailShaped
-    ? trimmed
-    : `${trimmed.split("@")[0]}@${env.DEFAULT_EMAIL_DOMAIN}`;
+    dotIdx < trimmed.length - 1
+  );
+}
+
+function isSynthesisedProxyEmail(raw: string): boolean {
+  return !isEmailShaped(raw.toLowerCase().trim());
 }
 
 /**
@@ -553,6 +561,7 @@ async function identityBindingRefusal(
     },
     syntheticDomain: env.DEFAULT_EMAIL_DOMAIN,
     normalizeEmail: normalizeProxyEmail,
+    emailSynthesised: isSynthesisedProxyEmail(rawEmail),
   });
 }
 

@@ -783,11 +783,14 @@ if (header === "x-auth-request-email") {
       }
     });
 
-    it("should reject a forwarded email with no local part", async () => {
+    it("should refuse a forwarded email with no local part", async () => {
       await buildTeam();
       const state = {} as DefaultState;
       const authMiddleware = auth();
 
+      // "@example.com" normalises to "@<DEFAULT_EMAIL_DOMAIN>", an address
+      // Outline built itself with no mPass id in it, so the identity binding
+      // refuses it before provisioning is attempted.
       await expect(
         authMiddleware(
           {
@@ -817,7 +820,7 @@ if (header === "x-auth-request-email") {
           },
           vi.fn()
         )
-      ).rejects.toThrow("Invalid forwarded email: missing local part");
+      ).rejects.toThrow("Access denied");
     });
 
     it("should not match existing users via SQL LIKE wildcard characters", async () => {
@@ -1872,6 +1875,22 @@ describe("Authentication middleware - mPass edge trust", () => {
 
         expectRefused(result, warn, "synthetic_mismatch");
       });
+
+      it.each(["jane.doe", "cognito:default_val"])(
+        "a bare email header, %s, that is not the token's mPass id",
+        async (bareEmail) => {
+          const warn = vi.spyOn(Logger, "warn");
+          const id = numericMpassId();
+
+          const result = await proxyLogin({
+            "x-auth-request-email": bareEmail,
+            "x-auth-request-preferred-username": id,
+            "x-auth-request-access-token": mpass.accessToken(id),
+          });
+
+          expectRefused(result, warn, "synthetic_mismatch");
+        }
+      );
 
       it("a token that names no username", async () => {
         const warn = vi.spyOn(Logger, "warn");

@@ -8,13 +8,15 @@ const lower = (raw: string) => raw.trim().toLowerCase();
 
 function rejection(
   claims: Record<string, unknown>,
-  headers: Partial<{ email: string; preferredUsername: string; user: string }>
+  headers: Partial<{ email: string; preferredUsername: string; user: string }>,
+  emailSynthesised = false
 ) {
   return identityBindingRejection({
     claims,
     headers: { email: "", preferredUsername: "", user: "", ...headers },
     syntheticDomain: "Synthetic.Test",
     normalizeEmail: lower,
+    emailSynthesised,
   });
 }
 
@@ -104,6 +106,25 @@ describe("identityBindingRejection", () => {
     ).toBe("email_mismatch");
   });
 
+  it.each(["jane.doe@synthetic.test", "cognito:default_val@synthetic.test"])(
+    "holds an email built from a bare header, %s, to the token user's id",
+    (email) => {
+      expect(
+        rejection({ username: "123" }, { email, preferredUsername: "123" }, true)
+      ).toBe("synthetic_mismatch");
+    }
+  );
+
+  it("binds an email built from the token user's own bare id", () => {
+    expect(
+      rejection(
+        { username: "123" },
+        { email: "123@synthetic.test", preferredUsername: "123" },
+        true
+      )
+    ).toBeUndefined();
+  });
+
   it("checks the username before the email", () => {
     expect(
       rejection(
@@ -130,6 +151,7 @@ describe("identityBindingRejection", () => {
         },
         syntheticDomain: "",
         normalizeEmail: lower,
+        emailSynthesised: false,
       })
     ).toBeUndefined();
   });
