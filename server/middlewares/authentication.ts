@@ -28,6 +28,11 @@ import {
   EDGE_SECRET_HEADER,
   requestIsFromEdge,
 } from "@server/utils/mpassEdgeTrust";
+import {
+  identityBindingRejection,
+  isEmailShaped,
+} from "@server/utils/mpassIdentityBinding";
+import type { IdentityBindingRejection } from "@server/utils/mpassIdentityBinding";
 import { InvalidMpassTokenError } from "@server/utils/MpassTokenVerifier";
 import type { MpassTokenRejection } from "@server/utils/MpassTokenVerifier";
 import {
@@ -299,22 +304,13 @@ export function parseAuthentication(
  */
 function normalizeProxyEmail(raw: string): string {
   const trimmed = raw.toLowerCase().trim();
-  // Use indexOf instead of a regex to avoid polynomial backtracking on
-  // uncontrolled input while preserving the original regex's semantics:
-  // (a) local part exists, (b) exactly one "@", (c) at least one char
-  // between "@" and the dot, and (d) at least one char after the dot.
-  // Embedded whitespace is also rejected (matching [^\s@]+ behaviour).
-  const atIdx = trimmed.indexOf("@");
-  const dotIdx = trimmed.indexOf(".", atIdx + 1);
-  const isEmailShaped =
-    atIdx > 0 &&
-    trimmed.indexOf("@", atIdx + 1) === -1 &&
-    !/\s/.test(trimmed) &&
-    dotIdx > atIdx + 1 &&
-    dotIdx < trimmed.length - 1;
-  return isEmailShaped
+  return isEmailShaped(trimmed)
     ? trimmed
     : `${trimmed.split("@")[0]}@${env.DEFAULT_EMAIL_DOMAIN}`;
+}
+
+function isSynthesisedProxyEmail(raw: string): boolean {
+  return !isEmailShaped(raw.toLowerCase().trim());
 }
 
 /**
@@ -335,8 +331,8 @@ function isClientSuppliedForwardedToken(
 
 const IDENTITY_HEADERS = ["x-auth-request-email", "x-auth-request-user"];
 const MPASS_ID_HEADERS = [
-  "x-auth-request-user",
   "x-auth-request-preferred-username",
+  "x-auth-request-email",
 ];
 const ACCESS_TOKEN_HEADER = "x-auth-request-access-token";
 const MAX_LOGGED_MPASS_ID_LENGTH = 64;
@@ -369,8 +365,8 @@ function carriesIdentityHeaders(ctx: AppContext): boolean {
 }
 
 /**
- * The caller's mPass id for logs, never an email: with email capture on,
- * X-Auth-Request-User carries the email.
+ * The caller's mPass id for logs, never an email: Preferred-Username with
+ * email capture on, the bare email header with it off.
  *
  * @param ctx the request context.
  * @returns the mPass id, or "-".
@@ -448,11 +444,34 @@ const ALWAYS_FATAL: ReadonlySet<CorporateRejection> = new Set([
   "wrong_organization",
 ]);
 
+type ForwardedTokenRejection = MpassTokenRejection | "missing_token";
+
+/**
+ * The claims of the forwarded X-Auth-Request-Access-Token, verified against
+ * the trusted issuers' JWKS before any claim is read.
+ *
+ * @param ctx the request context.
+ * @returns the verified claims, or why the token was refused.
+ */
+async function verifiedForwardedClaims(
+  ctx: AppContext
+): Promise<{ claims: JwtPayload } | { rejection: ForwardedTokenRejection }> {
+  const accessToken = ctx.request.get(ACCESS_TOKEN_HEADER);
+  if (!accessToken) {
+    return { rejection: "missing_token" };
+  }
+  try {
+    return { claims: await mpassTokenVerifier().verify(accessToken) };
+  } catch (err) {
+    return {
+      rejection: err instanceof InvalidMpassTokenError ? err.reason : "invalid",
+    };
+  }
+}
+
 /**
  * Why the caller fails the SMB corporate gate, or undefined when it passes.
- * The forwarded token is verified against the trusted issuers' JWKS before
- * any claim is read. When SMB_CORPORATE_ID is unset the gate is off and no
- * token is read.
+ * When SMB_CORPORATE_ID is unset the gate is off and no token is read.
  *
  * @param ctx the request context forwarded by oauth2-proxy.
  * @param expected this deployment's SMB_CORPORATE_ID.
@@ -465,16 +484,11 @@ async function corporateRejection(
   if (corporateIdIsPlaceholder()) {
     return "placeholder_config";
   }
-  const accessToken = ctx.request.get(ACCESS_TOKEN_HEADER);
-  if (!accessToken) {
-    return "missing_token";
+  const verified = await verifiedForwardedClaims(ctx);
+  if ("rejection" in verified) {
+    return verified.rejection;
   }
-  try {
-    const claims = await mpassTokenVerifier().verify(accessToken);
-    return corporateClaimRejection(claims, expected);
-  } catch (err) {
-    return err instanceof InvalidMpassTokenError ? err.reason : "invalid";
-  }
+  return corporateClaimRejection(verified.claims, expected);
 }
 
 function isFatal(reason: CorporateRejection, mode: CorporateGateMode) {
@@ -503,6 +517,52 @@ async function enforceCorporateGate(
     return;
   }
   Logger.warn("mPass proxy login refused", logContext);
+  throw AuthenticationError("Access denied");
+}
+
+/**
+ * Why the forwarded email is not bound to the verified forwarded token, or
+ * undefined when it is (FOSS-836). Runs on every proxy login, whether or not
+ * the corporate gate is on, so the edge secret alone cannot assert an email.
+ *
+ * @param ctx the request context.
+ * @param rawEmail the raw X-Auth-Request-Email value.
+ * @returns the rejection reason, or undefined.
+ */
+async function identityBindingRefusal(
+  ctx: AppContext,
+  rawEmail: string
+): Promise<ForwardedTokenRejection | IdentityBindingRejection | undefined> {
+  const verified = await verifiedForwardedClaims(ctx);
+  if ("rejection" in verified) {
+    return verified.rejection;
+  }
+  return identityBindingRejection({
+    claims: verified.claims,
+    headers: {
+      email: rawEmail,
+      preferredUsername:
+        ctx.request.get("x-auth-request-preferred-username") ?? "",
+    },
+    syntheticDomain: env.DEFAULT_EMAIL_DOMAIN,
+    normalizeEmail: normalizeProxyEmail,
+    emailSynthesised: isSynthesisedProxyEmail(rawEmail),
+  });
+}
+
+async function enforceIdentityBinding(
+  ctx: AppContext,
+  rawEmail: string
+): Promise<void> {
+  const reason = await identityBindingRefusal(ctx, rawEmail);
+  if (!reason) {
+    return;
+  }
+  Logger.warn("mPass proxy login refused", {
+    reason,
+    mpassId: mpassIdForLogs(ctx),
+    path: ctx.path,
+  });
   throw AuthenticationError("Access denied");
 }
 
@@ -623,10 +683,10 @@ async function validateAuthentication(
     type = AuthenticationType.APP;
     service = FORWARDAUTH_SERVICE;
 
-    const email = normalizeProxyEmail(
-      token.slice(FORWARDED_TOKEN_PREFIX.length)
-    );
+    const rawEmail = token.slice(FORWARDED_TOKEN_PREFIX.length);
+    const email = normalizeProxyEmail(rawEmail);
     await enforceCorporateGate(ctx, "establish");
+    await enforceIdentityBinding(ctx, rawEmail);
     const { local: localPart, domain } = parseEmail(email);
 
     // A malformed forwarded email with no local part (e.g. "@example.com")
@@ -704,7 +764,7 @@ async function validateAuthentication(
       }
 
       Logger.info("authentication", "Provisioning new user via ForwardAuth", {
-        email,
+        mpassId: mpassIdForLogs(ctx),
       });
       const created = await User.create(
         {
