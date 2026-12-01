@@ -764,7 +764,7 @@ async function validateAuthentication(
       }
 
       Logger.info("authentication", "Provisioning new user via ForwardAuth", {
-        email,
+        mpassId: mpassIdForLogs(ctx),
       });
       const created = await User.create(
         {
