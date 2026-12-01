@@ -73,7 +73,10 @@ export function tokenUsername(claims: JwtPayload): string {
  * 1. the forwarded mPass id equals the token's username;
  * 2. when the token carries an `email` claim (an id token), the forwarded
  *    email equals it;
- * 3. a forwarded email on the synthetic domain is `<username>@<domain>`.
+ * 3. a forwarded email on the synthetic domain whose local part looks like
+ *    an mPass id (non-empty, ASCII digits only) is `<username>@<domain>`.
+ *    Any other address on that domain is a real one and is bound by the
+ *    first two checks alone.
  *
  * A real email forwarded with an access token, which has no email claim, is
  * bound only through the username: Outline still trusts the proxy overlay to
@@ -127,11 +130,23 @@ function domainOf(email: string): string {
   return email.slice(email.lastIndexOf("@") + 1);
 }
 
+function localPartOf(email: string): string {
+  return email.slice(0, email.lastIndexOf("@"));
+}
+
+function looksLikeMpassId(value: string): boolean {
+  return /^[0-9]+$/.test(value);
+}
+
 function isSyntheticFor(email: string, syntheticDomain: string): boolean {
   const domain = syntheticDomain.trim().toLowerCase();
-  return !!domain && domainOf(email) === domain;
+  return (
+    !!domain &&
+    domainOf(email) === domain &&
+    looksLikeMpassId(localPartOf(email))
+  );
 }
 
 function isSyntheticEmailOf(email: string, username: string): boolean {
-  return email.slice(0, email.lastIndexOf("@")) === username.toLowerCase();
+  return localPartOf(email) === username.toLowerCase();
 }

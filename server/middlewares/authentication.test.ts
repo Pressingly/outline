@@ -783,14 +783,11 @@ if (header === "x-auth-request-email") {
       }
     });
 
-    it("should refuse a forwarded email with no local part", async () => {
+    it("should reject a forwarded email with no local part", async () => {
       await buildTeam();
       const state = {} as DefaultState;
       const authMiddleware = auth();
 
-      // "@example.com" normalises to "@<DEFAULT_EMAIL_DOMAIN>" with an empty
-      // local part, a synthetic address no mPass id can own, so the identity
-      // binding refuses it before provisioning is attempted.
       await expect(
         authMiddleware(
           {
@@ -820,7 +817,7 @@ if (header === "x-auth-request-email") {
           },
           vi.fn()
         )
-      ).rejects.toThrow("Access denied");
+      ).rejects.toThrow("Invalid forwarded email: missing local part");
     });
 
     it("should not match existing users via SQL LIKE wildcard characters", async () => {
@@ -1672,6 +1669,8 @@ describe("Authentication middleware - mPass edge trust", () => {
 
   describe("identity binding", () => {
     const mpassId = () => `${Date.now()}${randomString(6).toLowerCase()}`;
+    const numericMpassId = () =>
+      `${Date.now()}${Math.floor(Math.random() * 1_000_000)}`;
 
     async function proxyLogin(headers: Record<string, string>) {
       return authenticate({
@@ -1770,6 +1769,22 @@ describe("Authentication middleware - mPass edge trust", () => {
         expect(state.auth.user.email).toEqual(`${id}@askii.ai`);
       });
 
+      it("a real address on the synthetic domain", async () => {
+        const id = numericMpassId();
+        const user = await buildUser({
+          email: `jane.${randomString(6).toLowerCase()}@askii.ai`,
+        });
+
+        const { state, error } = await proxyLogin({
+          "x-auth-request-email": user.email!,
+          "x-auth-request-preferred-username": id,
+          "x-auth-request-access-token": mpass.accessToken(id),
+        });
+
+        expect(error).toBeUndefined();
+        expect(state.auth.user.id).toEqual(user.id);
+      });
+
       it("both username headers when they agree", async () => {
         const id = mpassId();
 
@@ -1846,7 +1861,7 @@ describe("Authentication middleware - mPass edge trust", () => {
 
       it("a synthetic email that names another mPass id", async () => {
         const warn = vi.spyOn(Logger, "warn");
-        const victim = await buildAdmin({ email: `victim${mpassId()}@askii.ai` });
+        const victim = await buildAdmin({ email: `${numericMpassId()}@askii.ai` });
         const id = mpassId();
 
         const result = await proxyLogin({

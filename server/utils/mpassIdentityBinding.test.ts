@@ -83,6 +83,27 @@ describe("identityBindingRejection", () => {
     ).toBe("synthetic_mismatch");
   });
 
+  it.each(["jane.doe", "123abc", "４２"])(
+    "treats %s on the synthetic domain as a real address",
+    (localPart) => {
+      expect(
+        rejection(
+          { username: "123" },
+          { email: `${localPart}@synthetic.test`, preferredUsername: "123" }
+        )
+      ).toBeUndefined();
+    }
+  );
+
+  it("still requires an id token's email to match a real address on the synthetic domain", () => {
+    expect(
+      rejection(
+        { "cognito:username": "123", email: "jane.doe@synthetic.test" },
+        { email: "boss@synthetic.test", preferredUsername: "123" }
+      )
+    ).toBe("email_mismatch");
+  });
+
   it("checks the username before the email", () => {
     expect(
       rejection(
