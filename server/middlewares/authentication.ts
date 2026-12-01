@@ -28,7 +28,10 @@ import {
   EDGE_SECRET_HEADER,
   requestIsFromEdge,
 } from "@server/utils/mpassEdgeTrust";
-import { identityBindingRejection } from "@server/utils/mpassIdentityBinding";
+import {
+  identityBindingRejection,
+  isEmailShaped,
+} from "@server/utils/mpassIdentityBinding";
 import type { IdentityBindingRejection } from "@server/utils/mpassIdentityBinding";
 import { InvalidMpassTokenError } from "@server/utils/MpassTokenVerifier";
 import type { MpassTokenRejection } from "@server/utils/MpassTokenVerifier";
@@ -306,23 +309,6 @@ function normalizeProxyEmail(raw: string): string {
     : `${trimmed.split("@")[0]}@${env.DEFAULT_EMAIL_DOMAIN}`;
 }
 
-function isEmailShaped(trimmed: string): boolean {
-  // Use indexOf instead of a regex to avoid polynomial backtracking on
-  // uncontrolled input while preserving the original regex's semantics:
-  // (a) local part exists, (b) exactly one "@", (c) at least one char
-  // between "@" and the dot, and (d) at least one char after the dot.
-  // Embedded whitespace is also rejected (matching [^\s@]+ behaviour).
-  const atIdx = trimmed.indexOf("@");
-  const dotIdx = trimmed.indexOf(".", atIdx + 1);
-  return (
-    atIdx > 0 &&
-    trimmed.indexOf("@", atIdx + 1) === -1 &&
-    !/\s/.test(trimmed) &&
-    dotIdx > atIdx + 1 &&
-    dotIdx < trimmed.length - 1
-  );
-}
-
 function isSynthesisedProxyEmail(raw: string): boolean {
   return !isEmailShaped(raw.toLowerCase().trim());
 }
@@ -345,8 +331,8 @@ function isClientSuppliedForwardedToken(
 
 const IDENTITY_HEADERS = ["x-auth-request-email", "x-auth-request-user"];
 const MPASS_ID_HEADERS = [
-  "x-auth-request-user",
   "x-auth-request-preferred-username",
+  "x-auth-request-email",
 ];
 const ACCESS_TOKEN_HEADER = "x-auth-request-access-token";
 const MAX_LOGGED_MPASS_ID_LENGTH = 64;
@@ -379,8 +365,8 @@ function carriesIdentityHeaders(ctx: AppContext): boolean {
 }
 
 /**
- * The caller's mPass id for logs, never an email: with email capture on,
- * X-Auth-Request-User carries the email.
+ * The caller's mPass id for logs, never an email: Preferred-Username with
+ * email capture on, the bare email header with it off.
  *
  * @param ctx the request context.
  * @returns the mPass id, or "-".
@@ -557,7 +543,6 @@ async function identityBindingRefusal(
       email: rawEmail,
       preferredUsername:
         ctx.request.get("x-auth-request-preferred-username") ?? "",
-      user: ctx.request.get("x-auth-request-user") ?? "",
     },
     syntheticDomain: env.DEFAULT_EMAIL_DOMAIN,
     normalizeEmail: normalizeProxyEmail,

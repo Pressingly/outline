@@ -1,42 +1,54 @@
 import {
   forwardedMpassId,
   identityBindingRejection,
+  isEmailShaped,
   tokenUsername,
 } from "./mpassIdentityBinding";
 
 const lower = (raw: string) => raw.trim().toLowerCase();
+const normalize = (raw: string) =>
+  raw.includes("@") ? lower(raw) : `${lower(raw)}@synthetic.test`;
 
 function rejection(
   claims: Record<string, unknown>,
-  headers: Partial<{ email: string; preferredUsername: string; user: string }>,
+  headers: Partial<{ email: string; preferredUsername: string }>,
   emailSynthesised = false
 ) {
   return identityBindingRejection({
     claims,
-    headers: { email: "", preferredUsername: "", user: "", ...headers },
+    headers: { email: "", preferredUsername: "", ...headers },
     syntheticDomain: "Synthetic.Test",
-    normalizeEmail: lower,
+    normalizeEmail: normalize,
     emailSynthesised,
   });
 }
 
 describe("forwardedMpassId", () => {
   it.each([
-    [{ preferredUsername: " 123 ", user: "" }, { mpassId: "123" }],
-    [{ preferredUsername: "", user: "123" }, { mpassId: "123" }],
-    [{ preferredUsername: "123", user: "a@example.com" }, { mpassId: "123" }],
-    [{ preferredUsername: "123", user: "123" }, { mpassId: "123" }],
+    [{ preferredUsername: " 123 ", email: "a@example.com" }, { mpassId: "123" }],
+    [{ preferredUsername: "123", email: "456" }, { mpassId: "123" }],
+    [{ preferredUsername: "", email: " 123 " }, { mpassId: "123" }],
     [
-      { preferredUsername: "123", user: "456" },
-      { rejection: "username_headers_disagree" },
-    ],
-    [
-      { preferredUsername: "", user: "a@example.com" },
+      { preferredUsername: "", email: "a@example.com" },
       { rejection: "missing_username" },
     ],
-    [{ preferredUsername: " ", user: "" }, { rejection: "missing_username" }],
+    [{ preferredUsername: " ", email: "" }, { rejection: "missing_username" }],
   ])("reads %j as %j", (headers, expected) => {
-    expect(forwardedMpassId({ email: "", ...headers })).toEqual(expected);
+    expect(forwardedMpassId(headers)).toEqual(expected);
+  });
+});
+
+describe("isEmailShaped", () => {
+  it.each([
+    ["jane@example.com", true],
+    ["cognito:default_val", false],
+    ["jane.doe", false],
+    ["@example.com", false],
+    ["a@b", false],
+    ["a@b@c.com", false],
+    ["a b@c.com", false],
+  ])("reads %s as %s", (value, expected) => {
+    expect(isEmailShaped(value)).toBe(expected);
   });
 });
 
@@ -67,6 +79,24 @@ describe("identityBindingRejection", () => {
     expect(
       rejection(claims, { email: "boss@example.com", preferredUsername: "123" })
     ).toBe("email_mismatch");
+  });
+
+  it("skips an id token email claim that is Cognito's placeholder", () => {
+    expect(
+      rejection(
+        { "cognito:username": "123", email: "cognito:default_val" },
+        { email: "jane@example.com", preferredUsername: "123" }
+      )
+    ).toBeUndefined();
+  });
+
+  it("binds a capture-off bare mPass id in the email header to the token", () => {
+    expect(
+      rejection({ username: "123" }, { email: "123", preferredUsername: "" }, true)
+    ).toBeUndefined();
+    expect(
+      rejection({ username: "123" }, { email: "456", preferredUsername: "" }, true)
+    ).toBe("username_mismatch");
   });
 
   it("requires a synthetic email to be the token user's own", () => {
@@ -147,7 +177,6 @@ describe("identityBindingRejection", () => {
         headers: {
           email: "456@synthetic.test",
           preferredUsername: "123",
-          user: "",
         },
         syntheticDomain: "",
         normalizeEmail: lower,

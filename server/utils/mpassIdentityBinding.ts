@@ -3,20 +3,21 @@ import type { JwtPayload } from "jsonwebtoken";
 /** Why a forwarded identity is not bound to its verified token. */
 export type IdentityBindingRejection =
   | "missing_username"
-  | "username_headers_disagree"
   | "token_without_username"
   | "username_mismatch"
   | "email_mismatch"
   | "synthetic_mismatch";
 
-/** The forwarded identity headers, raw, as the edge or a minting caller sent them. */
+/**
+ * The forwarded identity headers, raw, as the edge or a minting caller sent
+ * them. X-Auth-Request-User is not among them: oauth2-proxy fills it with the
+ * Cognito `sub`, never the mPass id.
+ */
 export interface ForwardedIdentityHeaders {
-  /** X-Auth-Request-Email. */
+  /** X-Auth-Request-Email: the email with capture on, the bare mPass id with it off. */
   email: string;
   /** X-Auth-Request-Preferred-Username: the mPass id with email capture on. */
   preferredUsername: string;
-  /** X-Auth-Request-User: the mPass id with email capture off, an email with it on. */
-  user: string;
 }
 
 export interface IdentityBindingInput {
@@ -34,9 +35,9 @@ export interface IdentityBindingInput {
 
 /**
  * The mPass id the forwarded headers name. Preferred-Username carries it with
- * email capture on; with capture off oauth2-proxy sends none and the id is in
- * X-Auth-Request-User instead, which carries the email once capture is on and
- * is then ignored. When both name an id they must agree.
+ * email capture on. With capture off oauth2-proxy sends none, and the email
+ * header carries the bare mPass id instead (USER_ID_CLAIM is
+ * `cognito:username`).
  *
  * @param headers the forwarded identity headers.
  * @returns the mPass id, or the reason none can be trusted.
@@ -44,13 +45,31 @@ export interface IdentityBindingInput {
 export function forwardedMpassId(
   headers: ForwardedIdentityHeaders
 ): { mpassId: string } | { rejection: IdentityBindingRejection } {
-  const preferred = headers.preferredUsername.trim();
-  const user = mpassIdOrEmpty(headers.user);
-  if (preferred && user && preferred !== user) {
-    return { rejection: "username_headers_disagree" };
-  }
-  const mpassId = preferred || user;
+  const mpassId =
+    headers.preferredUsername.trim() || bareValueOrEmpty(headers.email);
   return mpassId ? { mpassId } : { rejection: "missing_username" };
+}
+
+/**
+ * Whether a lowercased, trimmed value is shaped like an email: one "@" with a
+ * local part before it, a dot in the domain with characters on both sides,
+ * and no whitespace.
+ *
+ * @param value the lowercased, trimmed value.
+ * @returns true when it is email-shaped.
+ */
+export function isEmailShaped(value: string): boolean {
+  // indexOf rather than a regex avoids polynomial backtracking on
+  // uncontrolled input.
+  const atIdx = value.indexOf("@");
+  const dotIdx = value.indexOf(".", atIdx + 1);
+  return (
+    atIdx > 0 &&
+    value.indexOf("@", atIdx + 1) === -1 &&
+    !/\s/.test(value) &&
+    dotIdx > atIdx + 1 &&
+    dotIdx < value.length - 1
+  );
 }
 
 /**
@@ -73,8 +92,9 @@ export function tokenUsername(claims: JwtPayload): string {
  * when it is. The checks run in order and the first failure wins:
  *
  * 1. the forwarded mPass id equals the token's username;
- * 2. when the token carries an `email` claim (an id token), the forwarded
- *    email equals it;
+ * 2. when the token carries an email-shaped `email` claim (an id token),
+ *    the forwarded email equals it. A raw Cognito id token can carry the
+ *    placeholder `cognito:default_val`, which is not an email and is skipped;
  * 3. a synthetic email is `<username>@<domain>`. An email is synthetic when
  *    Outline built it from a bare header value, or when it is on the
  *    synthetic domain with a local part that looks like an mPass id
@@ -83,7 +103,9 @@ export function tokenUsername(claims: JwtPayload): string {
  *
  * A real email forwarded with an access token, which has no email claim, is
  * bound only through the username: Outline still trusts the proxy overlay to
- * have paired that email with that user.
+ * have paired that email with that user. Synthetic addresses on legacy
+ * domains (e.g. `<mPass id>@foss.com`) count as real addresses under this
+ * limitation, since only the configured synthetic domain is checked.
  *
  * @param input the verified claims, the forwarded headers and the email rules.
  * @returns the rejection reason, or undefined.
@@ -117,7 +139,7 @@ export function identityBindingRejection({
   return undefined;
 }
 
-function mpassIdOrEmpty(value: string): string {
+function bareValueOrEmpty(value: string): string {
   const trimmed = value.trim();
   return trimmed.includes("@") ? "" : trimmed;
 }
@@ -125,7 +147,10 @@ function mpassIdOrEmpty(value: string): string {
 function hasEmailClaim(
   claims: JwtPayload
 ): claims is JwtPayload & { email: string } {
-  return typeof claims.email === "string" && !!claims.email.trim();
+  return (
+    typeof claims.email === "string" &&
+    isEmailShaped(claims.email.trim().toLowerCase())
+  );
 }
 
 function domainOf(email: string): string {

@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import type { DefaultState } from "koa";
 import { HttpResponse, http } from "msw";
@@ -1448,6 +1448,7 @@ describe("Authentication middleware - mPass edge trust", () => {
   }
 
   const uniqueEmail = () => `${randomString(10).toLowerCase()}@example.com`;
+  const cognitoSub = () => randomUUID();
 
   async function authenticate({
     headers = {},
@@ -1571,7 +1572,7 @@ describe("Authentication middleware - mPass edge trust", () => {
       await authenticate({
         headers: {
           "x-auth-request-email": email,
-          "x-auth-request-user": email,
+          "x-auth-request-user": cognitoSub(),
           "x-auth-request-preferred-username": "mpass-123",
           "x-forwarded-for": "10.9.9.9",
         },
@@ -1695,13 +1696,13 @@ describe("Authentication middleware - mPass edge trust", () => {
     }
 
     describe("accepts each caller shape", () => {
-      it("browser SSO: the Cognito access token with the overlay email", async () => {
+      it("browser SSO, capture on: the overlay email and the Cognito sub", async () => {
         const id = mpassId();
         const user = await buildUser({ email: uniqueEmail() });
 
         const { state, error } = await proxyLogin({
           "x-auth-request-email": user.email!,
-          "x-auth-request-user": user.email!,
+          "x-auth-request-user": cognitoSub(),
           "x-auth-request-preferred-username": id,
           "x-auth-request-access-token": mpass.accessToken(id),
         });
@@ -1759,12 +1760,12 @@ describe("Authentication middleware - mPass edge trust", () => {
         }
       );
 
-      it("capture off: the mPass id in X-Auth-Request-User alone", async () => {
+      it("browser SSO, capture off: the bare mPass id as the email and the Cognito sub", async () => {
         const id = mpassId();
 
         const { state, error } = await proxyLogin({
           "x-auth-request-email": id,
-          "x-auth-request-user": id,
+          "x-auth-request-user": cognitoSub(),
           "x-auth-request-access-token": mpass.accessToken(id),
         });
 
@@ -1788,17 +1789,18 @@ describe("Authentication middleware - mPass edge trust", () => {
         expect(state.auth.user.id).toEqual(user.id);
       });
 
-      it("both username headers when they agree", async () => {
+      it("an id token whose email claim is Cognito's placeholder", async () => {
         const id = mpassId();
+        const user = await buildUser({ email: uniqueEmail() });
 
-        const { error } = await proxyLogin({
-          "x-auth-request-email": `${id}@askii.ai`,
-          "x-auth-request-user": id,
+        const { state, error } = await proxyLogin({
+          "x-auth-request-email": user.email!,
           "x-auth-request-preferred-username": id,
-          "x-auth-request-access-token": mpass.accessToken(id),
+          "x-auth-request-access-token": mpass.idToken(id, "cognito:default_val"),
         });
 
         expect(error).toBeUndefined();
+        expect(state.auth.user.id).toEqual(user.id);
       });
     });
 
@@ -1833,7 +1835,7 @@ describe("Authentication middleware - mPass edge trust", () => {
 
       it.each([
         ["no username header", {}],
-        ["an X-Auth-Request-User that is an email", { user: "a@example.com" }],
+        ["only the Cognito sub in X-Auth-Request-User", { user: "sub" }],
       ])("a request with %s", async (_label, { user }: { user?: string }) => {
         const warn = vi.spyOn(Logger, "warn");
         const id = mpassId();
@@ -1842,24 +1844,24 @@ describe("Authentication middleware - mPass edge trust", () => {
           "x-auth-request-access-token": mpass.accessToken(id),
         };
         if (user) {
-          headers["x-auth-request-user"] = user;
+          headers["x-auth-request-user"] = cognitoSub();
         }
 
         expectRefused(await proxyLogin(headers), warn, "missing_username");
       });
 
-      it("username headers that disagree", async () => {
+      it("a capture-off bare mPass id that is not the token's", async () => {
         const warn = vi.spyOn(Logger, "warn");
-        const id = mpassId();
+
+        const id = numericMpassId();
 
         const result = await proxyLogin({
-          "x-auth-request-email": uniqueEmail(),
-          "x-auth-request-user": "someone-else",
-          "x-auth-request-preferred-username": id,
-          "x-auth-request-access-token": mpass.accessToken(id),
+          "x-auth-request-email": id,
+          "x-auth-request-user": cognitoSub(),
+          "x-auth-request-access-token": mpass.accessToken(`${id}0`),
         });
 
-        expectRefused(result, warn, "username_headers_disagree");
+        expectRefused(result, warn, "username_mismatch");
       });
 
       it("a synthetic email that names another mPass id", async () => {
@@ -1927,7 +1929,7 @@ describe("Authentication middleware - mPass edge trust", () => {
 
         await proxyLogin({
           "x-auth-request-email": email,
-          "x-auth-request-user": email,
+          "x-auth-request-user": cognitoSub(),
           "x-auth-request-preferred-username": "claimed-id",
           "x-auth-request-access-token": mpass.accessToken("token-id"),
         });
