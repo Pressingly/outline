@@ -61,11 +61,17 @@ export const CollectionValidation = {
 
   /** The maximum length of the collection name */
   maxNameLength: 100,
+
+  /** The maximum number of owners of a collection */
+  maxOwners: 5,
 };
 
 export const CommentValidation = {
   /** The maximum length of a comment */
   maxLength: 10_000,
+
+  /** The maximum number of images in a comment */
+  maxImages: 10,
 };
 
 export const DeprecationValidation = {
@@ -88,6 +94,12 @@ export const DocumentValidation = {
 
   /** The maximum length of the document text content */
   maxLength: 1500 * 1024,
+
+  /** The maximum number of owners of a document */
+  maxOwners: 5,
+
+  /** The maximum length of a search query */
+  maxSearchQueryLength: 1000,
 };
 
 export const GroupValidation = {
@@ -163,6 +175,9 @@ export const PinValidation = {
 export const TeamValidation = {
   /** The choices for the default share link expiry in days, 0 for no expiry. */
   defaultShareExpiryDays: [0, 7, 30, 60, 90],
+
+  /** The choices for the session length in days. */
+  sessionLengthDays: [7, 14, 30, 90, 180, 365],
 
   /** The maximum number of domains per team on cloud hosted */
   maxDomains: 10,

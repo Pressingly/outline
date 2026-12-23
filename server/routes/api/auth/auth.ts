@@ -5,9 +5,7 @@ import { TeamPreference } from "@shared/types";
 import { parseDomain } from "@shared/utils/domains";
 import { getActiveSessions } from "@shared/utils/sessions";
 import env from "@server/env";
-import auth, {
-  FORWARDAUTH_SERVICE,
-} from "@server/middlewares/authentication";
+import auth, { FORWARDAUTH_SERVICE } from "@server/middlewares/authentication";
 import { transaction } from "@server/middlewares/transaction";
 import { Event, Team } from "@server/models";
 import AuthenticationHelper from "@server/models/helpers/AuthenticationHelper";
@@ -21,7 +19,7 @@ import {
   presentGroupUser,
 } from "@server/presenters";
 import ValidateSSOAccessTask from "@server/queues/tasks/ValidateSSOAccessTask";
-import type { APIContext } from "@server/types";
+import type { Context } from "@server/types";
 import { AuthenticationType } from "@server/types";
 import { clearCSRFCookie } from "@server/utils/csrf";
 import { getJWTPayload } from "@server/utils/jwt";
@@ -31,7 +29,7 @@ import type * as T from "./schema";
 
 const router = new Router();
 
-router.post("auth.config", async (ctx: APIContext<T.AuthConfigReq>) => {
+router.post("auth.config", async (ctx: Context<T.AuthConfigReq>) => {
   // If self hosted AND there is only one team then that team becomes the
   // brand for the knowledge base and its guest sign-in option is used for the
   // root login page.
@@ -122,10 +120,10 @@ router.post("auth.config", async (ctx: APIContext<T.AuthConfigReq>) => {
 });
 
 /** Authentication services that don't require SSO validation. */
-const NON_SSO_SERVICES = ["email", "passkeys", FORWARDAUTH_SERVICE];
+const NON_SSO_SERVICES = ["email", FORWARDAUTH_SERVICE];
 
-router.post("auth.info", auth(), async (ctx: APIContext<T.AuthInfoReq>) => {
-  const { user, service, type, token } = ctx.state.auth;
+router.post("auth.info", auth(), async (ctx: Context<T.AuthInfoReq>) => {
+  const { user, service, type, token } = ctx.auth;
   const [team, groups, availableTeams] = await Promise.all([
     Team.scope("withDomains").findByPk(user.teamId, {
       rejectOnEmpty: true,
@@ -147,9 +145,8 @@ router.post("auth.info", auth(), async (ctx: APIContext<T.AuthInfoReq>) => {
   );
 
   // If the user did not _just_ sign in then we need to check if they continue
-  // to have access to the workspace they are signed into. This only applies
-  // to SSO sessions - email and passkey logins don't have associated
-  // UserAuthentication records that need validation.
+  // to have access to the workspace they are signed into. Passkey sessions are
+  // included so that removal at an SSO provider the user also has applies.
   const requiresSSOValidation = !service || !NON_SSO_SERVICES.includes(service);
   if (
     requiresSSOValidation &&
@@ -194,10 +191,10 @@ router.post("auth.info", auth(), async (ctx: APIContext<T.AuthInfoReq>) => {
 
 router.post(
   "auth.delete",
-  auth(),
+  auth({ type: AuthenticationType.APP }),
   transaction(),
-  async (ctx: APIContext<T.AuthDeleteReq>) => {
-    const { auth, transaction } = ctx.state;
+  async (ctx: Context<T.AuthDeleteReq>) => {
+    const { auth, transaction } = ctx;
     const { user, token } = auth;
 
     await user.rotateJwtSecret({ transaction });

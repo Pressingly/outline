@@ -11,7 +11,6 @@ import {
   UsersFilterListSchema,
   UserStatusFilters,
 } from "@server/models/helpers/Filters";
-import User from "@server/models/User";
 import { zodEnumFromObjectKeys, zodTimezone } from "@server/utils/zod";
 import { BaseSchema } from "../schema";
 
@@ -30,10 +29,16 @@ export const UsersListSchema = z
 
       /** Users sorting column */
       sort: z
-        .string()
-        .refine((val) => Object.keys(User.getAttributes()).includes(val), {
-          error: "Invalid sort parameter",
-        })
+        .enum([
+          "name",
+          "email",
+          "role",
+          "createdAt",
+          "updatedAt",
+          "lastActiveAt",
+          "lastSignedInAt",
+          "suspendedAt",
+        ])
         .prefault("createdAt"),
 
       /**
@@ -189,25 +194,17 @@ export const UsersChangeRoleSchema = BaseSchema.extend({
 
 export type UsersChangeRoleReq = z.infer<typeof UsersChangeRoleSchema>;
 
-export const UsersPromoteSchema = BaseSchema.extend({
-  body: BaseIdSchema,
-});
-
-export type UsersPromoteReq = z.infer<typeof UsersPromoteSchema>;
-
-export const UsersDemoteSchema = BaseSchema.extend({
-  body: BaseIdSchema.extend({
-    to: z.enum(UserRole).prefault(UserRole.Member),
-  }),
-});
-
-export type UsersDemoteReq = z.infer<typeof UsersDemoteSchema>;
-
 export const UsersSuspendSchema = BaseSchema.extend({
   body: BaseIdSchema,
 });
 
 export type UsersSuspendReq = z.infer<typeof UsersSuspendSchema>;
+
+export const UsersSignoutSchema = BaseSchema.extend({
+  body: BaseIdSchema,
+});
+
+export type UsersSignoutReq = z.infer<typeof UsersSignoutSchema>;
 
 export const UsersResendInviteSchema = BaseSchema.extend({
   body: BaseIdSchema,

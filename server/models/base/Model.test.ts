@@ -2,12 +2,17 @@ import { faker } from "@faker-js/faker";
 import { randomUUID } from "node:crypto";
 import { CommentingAccess, TeamPreference } from "@shared/types";
 import { createContext } from "@server/context";
+import { sequelize } from "@server/storage/database";
 import {
   buildDocument,
+  buildGroup,
+  buildGroupUser,
   buildSearchQuery,
   buildTeam,
   buildUser,
 } from "@server/test/factories";
+import Document from "../Document";
+import GroupUser from "../GroupUser";
 import SearchQuery from "../SearchQuery";
 import User from "../User";
 
@@ -89,6 +94,62 @@ describe("Model", () => {
 
       expect(team.name).toEqual("Test Team");
       expect(team.guestSignin).toEqual(false);
+    });
+  });
+
+  describe("findOrCreateWithCtx", () => {
+    it("should return the existing row when another request creates it first", async () => {
+      const user = await buildUser();
+      const group = await buildGroup({ teamId: user.teamId });
+      const existing = await buildGroupUser({
+        groupId: group.id,
+        userId: user.id,
+        teamId: user.teamId,
+      });
+
+      // Simulate the race: the first lookup misses the row created concurrently.
+      vi.spyOn(GroupUser, "findOne").mockResolvedValueOnce(null);
+
+      const [groupUser, created] = await sequelize.transaction(
+        async (transaction) =>
+          GroupUser.findOrCreateWithCtx(createContext({ user, transaction }), {
+            where: { groupId: group.id, userId: user.id },
+            defaults: { createdById: user.id },
+          })
+      );
+
+      expect(created).toBe(false);
+      expect(groupUser.groupId).toEqual(existing.groupId);
+      expect(groupUser.userId).toEqual(existing.userId);
+    });
+
+    it("should return an existing unpublished document when unscoped", async () => {
+      const user = await buildUser();
+      const existing = await buildDocument({
+        teamId: user.teamId,
+        userId: user.id,
+        publishedAt: null,
+      });
+
+      const [document, created] = await sequelize.transaction(
+        async (transaction) =>
+          Document.unscoped().findOrCreateWithCtx(
+            createContext({ user, transaction }),
+            {
+              where: { id: existing.id },
+              defaults: {
+                title: "Duplicate",
+                teamId: user.teamId,
+                collectionId: existing.collectionId,
+                createdById: user.id,
+                lastModifiedById: user.id,
+              },
+            }
+          )
+      );
+
+      expect(created).toBe(false);
+      expect(document.id).toEqual(existing.id);
     });
   });
 

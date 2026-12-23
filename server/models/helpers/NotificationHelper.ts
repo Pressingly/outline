@@ -4,6 +4,7 @@ import {
   NotificationEventType,
   MentionType,
   SubscriptionType,
+  UserRole,
 } from "@shared/types";
 import Logger from "@server/logging/Logger";
 import type { Document, Collection } from "@server/models";
@@ -30,11 +31,15 @@ export default class NotificationHelper {
     eventType: NotificationEventType
   ): Promise<User[]> => {
     // Find all the users that have notifications enabled for this event
-    // type at all and aren't the one that performed the action.
+    // type at all and aren't the one that performed the action. Guests are
+    // excluded as they cannot read collections without a membership.
     let recipients = await User.findAll({
       where: {
         id: {
           [Op.ne]: collection.createdById,
+        },
+        role: {
+          [Op.ne]: UserRole.Guest,
         },
         teamId: collection.teamId,
       },
@@ -214,6 +219,32 @@ export default class NotificationHelper {
   };
 
   /**
+   * Get the users who unsubscribed from a collection. An unsubscribe is stored
+   * as a deleted collection subscription.
+   *
+   * @param collectionId The id of the collection.
+   * @param userId An optional user id to limit the check to.
+   * @returns The ids of the users that unsubscribed.
+   */
+  public static getUsersUnsubscribedFromCollection = async (
+    collectionId: string,
+    userId?: string
+  ): Promise<string[]> => {
+    const subscriptions = await Subscription.findAll({
+      attributes: ["userId"],
+      where: {
+        collectionId,
+        ...(userId ? { userId } : {}),
+        event: SubscriptionType.Document,
+        deletedAt: { [Op.ne]: null },
+      },
+      paranoid: false,
+    });
+
+    return subscriptions.map((subscription) => subscription.userId);
+  };
+
+  /**
    * Get the recipients of a notification for a document event.
    *
    * @param document The document to get recipients for.
@@ -236,10 +267,14 @@ export default class NotificationHelper {
     let recipients: User[];
 
     if (notificationType === NotificationEventType.PublishDocument) {
+      const unsubscribedUserIds = document.collectionId
+        ? await this.getUsersUnsubscribedFromCollection(document.collectionId)
+        : [];
+
       recipients = await User.findAll({
         where: {
           id: {
-            [Op.ne]: actorId,
+            [Op.notIn]: [actorId, ...unsubscribedUserIds],
           },
           teamId: document.teamId,
           notificationSettings: {

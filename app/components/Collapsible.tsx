@@ -1,4 +1,4 @@
-import * as RadixCollapsible from "@radix-ui/react-collapsible";
+import * as RadixCollapsible from "radix-ui/collapsible";
 import { ExpandedIcon } from "outline-icons";
 import * as React from "react";
 import styled from "styled-components";
@@ -45,7 +45,7 @@ export function Collapsible({
         <StyledExpandedIcon aria-hidden="true" />
         {label}
       </StyledTrigger>
-      <StyledContent>{children}</StyledContent>
+      <CollapsibleContent>{children}</CollapsibleContent>
     </RadixCollapsible.Root>
   );
 }
@@ -77,7 +77,8 @@ const StyledTrigger = styled(RadixCollapsible.Trigger)`
   }
 `;
 
-const StyledContent = styled(RadixCollapsible.Content)`
+/** An animated Radix Collapsible content panel. */
+export const CollapsibleContent = styled(RadixCollapsible.Content)`
   overflow: hidden;
 
   &[data-state="open"] {

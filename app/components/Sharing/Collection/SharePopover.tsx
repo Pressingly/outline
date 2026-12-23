@@ -21,10 +21,11 @@ import usePrevious from "~/hooks/usePrevious";
 import useShareDataLoader from "~/hooks/useShareDataLoader";
 import useStores from "~/hooks/useStores";
 import type { Permission } from "~/types";
+import { OwnerSelectValue } from "~/types";
 import { collectionPath, urlify } from "~/utils/routeHelpers";
 import { Wrapper, presence } from "../components";
 import { CopyLinkButton } from "../components/CopyLinkButton";
-import { PermissionAction } from "../components/PermissionAction";
+import { InviteFooter } from "../components/InviteFooter";
 import { SearchInput } from "../components/SearchInput";
 import { Suggestions } from "../components/Suggestions";
 import { AccessControlList } from "./AccessControlList";
@@ -60,10 +61,32 @@ function SharePopover({
   const [picker, showPicker, hidePicker] = useBoolean();
   const [hasRendered, setHasRendered] = React.useState(visible);
   const [pendingIds, setPendingIds] = React.useState<string[]>([]);
+  const [notify, setNotify] = React.useState(true);
   const [invitedInSession, setInvitedInSession] = React.useState<string[]>([]);
-  const [permission, setPermission] = React.useState<CollectionPermission>(
-    collection.permission ?? CollectionPermission.Read
-  );
+  const [permission, setPermission] = React.useState<
+    CollectionPermission | typeof OwnerSelectValue
+  >(collection.permission ?? CollectionPermission.Read);
+
+  // Only existing members and admins can be invited as owners, not groups.
+  const canInviteOwners =
+    !!can.manageOwners &&
+    pendingIds.every((id) => {
+      const pendingUser = users.get(id);
+      return (
+        !!pendingUser &&
+        (pendingUser.isAdmin || pendingUser.isMember) &&
+        !pendingUser.isSuspended
+      );
+    });
+  const invitePermission =
+    permission === OwnerSelectValue && !canInviteOwners
+      ? CollectionPermission.Admin
+      : permission;
+  const isOwnerInvite = invitePermission === OwnerSelectValue;
+  const membershipPermission =
+    invitePermission === OwnerSelectValue
+      ? CollectionPermission.Admin
+      : invitePermission;
 
   const share = shares.getByCollectionId(collection.id);
   const prevPendingIds = usePrevious(pendingIds);
@@ -105,6 +128,7 @@ function SharePopover({
   React.useEffect(() => {
     if (visible) {
       setPendingIds([]);
+      setNotify(true);
       hidePicker();
     }
   }, [hidePicker, visible]);
@@ -209,7 +233,9 @@ function SharePopover({
                   {
                     email: idOrEmail,
                     name: idOrEmail,
-                    role: inviteRole,
+                    role: team.isTeamDomain(idOrEmail)
+                      ? team.defaultUserRole
+                      : inviteRole,
                   },
                 ]);
                 user = response[0];
@@ -222,7 +248,9 @@ function SharePopover({
                 await memberships.create({
                   collectionId: collection.id,
                   userId: user.id,
-                  permission,
+                  permission: membershipPermission,
+                  owner: isOwnerInvite || undefined,
+                  notify,
                 });
                 return user;
               }
@@ -231,7 +259,8 @@ function SharePopover({
                 await groupMemberships.create({
                   collectionId: collection.id,
                   groupId: group.id,
-                  permission,
+                  permission: membershipPermission,
+                  notify,
                 });
                 return group;
               }
@@ -301,9 +330,12 @@ function SharePopover({
       hidePicker,
       memberships,
       pendingIds,
-      permission,
+      membershipPermission,
+      isOwnerInvite,
+      notify,
       t,
       inviteRole,
+      team,
       users,
     ]
   );
@@ -323,8 +355,16 @@ function SharePopover({
           label: t("Manage"),
           value: CollectionPermission.Admin,
         },
+        ...(canInviteOwners
+          ? [
+              {
+                label: t("Owner"),
+                value: OwnerSelectValue,
+              },
+            ]
+          : []),
       ] as Permission[],
-    [t]
+    [t, canInviteOwners]
   );
 
   if (!hasRendered) {
@@ -350,17 +390,7 @@ function SharePopover({
     </>
   );
 
-  const rightButton = picker ? (
-    pendingIds.length ? (
-      <PermissionAction
-        key="invite"
-        permission={permission}
-        permissions={permissions}
-        action={inviteAction}
-        onChange={(value: CollectionPermission) => setPermission(value)}
-      />
-    ) : null
-  ) : (
+  const rightButton = picker ? null : (
     <CopyLinkButton
       key="copy-link"
       url={urlify(collectionPath(collection))}
@@ -391,6 +421,21 @@ function SharePopover({
           addPendingId={handleAddPendingId}
           removePendingId={handleRemovePendingId}
           onEscape={handleEscape}
+        />
+      )}
+
+      {picker && pendingIds.length > 0 && (
+        <InviteFooter
+          pendingIds={pendingIds}
+          permission={invitePermission}
+          permissions={permissions}
+          action={inviteAction}
+          onChange={(value: CollectionPermission | typeof OwnerSelectValue) =>
+            setPermission(value)
+          }
+          notify={notify}
+          onNotifyChange={setNotify}
+          notifyDisabled={isOwnerInvite}
         />
       )}
 

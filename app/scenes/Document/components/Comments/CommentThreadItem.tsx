@@ -1,5 +1,4 @@
 import { differenceInMilliseconds } from "date-fns";
-import { runInAction } from "mobx";
 import { observer } from "mobx-react";
 import { DoneIcon } from "outline-icons";
 import { darken } from "polished";
@@ -28,6 +27,7 @@ import { resolveCommentActionFactory } from "~/actions/definitions/comments";
 import useBoolean from "~/hooks/useBoolean";
 import useCurrentUser from "~/hooks/useCurrentUser";
 import CommentMenu from "~/menus/CommentMenu";
+import { CommentContextMenu } from "~/menus/CommentContextMenu";
 import lazyWithRetry from "@shared/utils/lazyWithRetry";
 
 const CommentEditor = lazyWithRetry(() => import("./CommentEditor"));
@@ -122,6 +122,9 @@ function CommentThreadItem({
     comment.updatedAt !== comment.createdAt &&
     !comment.isResolved;
   const [isEditing, setEditing, setReadOnly] = useBoolean();
+  const [isPickerOpen, setPickerOpen] = React.useState(false);
+  const [pickerAnchor, setPickerAnchor] = React.useState<DOMRect>();
+  const selectedTextRef = React.useRef("");
 
   // Handle forced edit mode
   React.useEffect(() => {
@@ -162,6 +165,38 @@ function CommentThreadItem({
     [comment.id, onUpdate, setFocusedCommentId]
   );
 
+  const handleEdit = React.useCallback(() => {
+    setEditing();
+    onEditStart?.();
+  }, [setEditing, onEditStart]);
+
+  const handleOpenPicker = React.useCallback((anchorRect?: DOMRect) => {
+    setPickerAnchor(anchorRect);
+    setPickerOpen(true);
+  }, []);
+
+  const handlePickerOpenChange = React.useCallback((open: boolean) => {
+    setPickerOpen(open);
+    if (!open) {
+      setPickerAnchor(undefined);
+    }
+  }, []);
+
+  const handleContextMenu = React.useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      const selection = window.getSelection();
+      selectedTextRef.current =
+        selection &&
+        !selection.isCollapsed &&
+        event.currentTarget.contains(selection.anchorNode)
+          ? selection.toString()
+          : "";
+    },
+    []
+  );
+
+  const getSelectedText = React.useCallback(() => selectedTextRef.current, []);
+
   const handleDelete = React.useCallback(() => {
     onDelete?.(comment.id);
   }, [comment.id, onDelete]);
@@ -184,8 +219,7 @@ function CommentThreadItem({
 
     try {
       handleSetReadOnly();
-      runInAction(() => (comment.data = data));
-      await comment.save();
+      await comment.save({ data });
     } catch (_err) {
       setEditing();
       toast.error(t("Error updating comment"));
@@ -204,105 +238,121 @@ function CommentThreadItem({
           <Avatar model={comment.createdBy} size={24} />
         </AvatarSpacer>
       )}
-      <Bubble
-        $firstOfThread={firstOfThread}
-        $firstOfAuthor={firstOfAuthor}
-        $lastOfThread={lastOfThread}
-        $canReply={canReply}
-        column
+      <CommentContextMenu
+        comment={comment}
+        disabled={isEditing}
+        onEdit={handleEdit}
+        onDelete={handleDelete}
+        onUpdate={handleUpdate}
+        getSelectedText={getSelectedText}
+        onAddReaction={handleAddReaction}
+        onRemoveReaction={handleRemoveReaction}
+        onOpenReactionPicker={handleOpenPicker}
       >
-        {(showAuthor || showTime) && (
-          <Meta size="xsmall" type="secondary">
-            {showAuthor && <em>{comment.createdBy.name}</em>}
-            {showAuthor && showTime && <> &middot; </>}
-            {showTime && (
-              <Time dateTime={comment.createdAt} addSuffix shorten />
-            )}
-            {showEdited && (
-              <>
-                {" "}
-                (<Time dateTime={comment.updatedAt}>{t("edited")}</Time>)
-              </>
-            )}
-          </Meta>
-        )}
-        {highlightedText && (
-          <HighlightedText>{highlightedText}</HighlightedText>
-        )}
-        <Body ref={formRef} onSubmit={handleSubmit}>
-          <React.Suspense fallback={null}>
-            <StyledCommentEditor
-              key={String(isEditing)}
-              readOnly={!isEditing}
-              value={comment.data}
-              defaultValue={data}
-              onChange={handleChange}
-              onSave={handleSave}
-              onCancel={handleCancel}
-              autoFocus
-            />
-          </React.Suspense>
-          {isEditing && (
-            <Flex align="flex-end" gap={8}>
-              <ButtonSmall type="submit" borderOnHover>
-                {t("Save")}
-              </ButtonSmall>
-              <ButtonSmall onClick={handleCancel} neutral borderOnHover>
-                {t("Cancel")}
-              </ButtonSmall>
-            </Flex>
-          )}
-          <ResizingHeightContainer hideOverflow>
-            {!!comment.reactions.length && (
-              <ReactionListContainer gap={6} align="center">
-                <ReactionList
-                  model={comment}
-                  onAddReaction={handleAddReaction}
-                  onRemoveReaction={handleRemoveReaction}
-                  picker={
-                    !comment.isResolved ? (
-                      <Action
-                        as={ReactionPicker}
-                        onSelect={handleAddReaction}
-                        size={28}
-                        $rounded
-                      />
-                    ) : undefined
-                  }
-                />
-              </ReactionListContainer>
-            )}
-          </ResizingHeightContainer>
-        </Body>
-        <EventBoundary>
-          {!isEditing && (
-            <Actions gap={4}>
-              {!comment.isResolved && (
+        <Bubble
+          onContextMenu={handleContextMenu}
+          $firstOfThread={firstOfThread}
+          $firstOfAuthor={firstOfAuthor}
+          $lastOfThread={lastOfThread}
+          $canReply={canReply}
+          column
+        >
+          {(showAuthor || showTime) && (
+            <Meta size="xsmall" type="secondary">
+              {showAuthor && <em>{comment.createdBy.name}</em>}
+              {showAuthor && showTime && <> &middot; </>}
+              {showTime && (
+                <Time dateTime={comment.createdAt} addSuffix shorten />
+              )}
+              {showEdited && (
                 <>
-                  {firstOfThread && (
-                    <ResolveButton onUpdate={handleUpdate} comment={comment} />
-                  )}
-                  <Action
-                    as={ReactionPicker}
-                    onSelect={handleAddReaction}
-                    $rounded
-                  />
+                  {" "}
+                  (<Time dateTime={comment.updatedAt}>{t("edited")}</Time>)
                 </>
               )}
-              <Action
-                as={CommentMenu}
-                comment={comment}
-                onEdit={() => {
-                  setEditing();
-                  onEditStart?.();
-                }}
-                onDelete={handleDelete}
-                onUpdate={handleUpdate}
-              />
-            </Actions>
+            </Meta>
           )}
-        </EventBoundary>
-      </Bubble>
+          {highlightedText && (
+            <HighlightedText>{highlightedText}</HighlightedText>
+          )}
+          <Body ref={formRef} onSubmit={handleSubmit}>
+            <React.Suspense fallback={null}>
+              <StyledCommentEditor
+                key={String(isEditing)}
+                readOnly={!isEditing}
+                value={comment.data}
+                defaultValue={data}
+                onChange={handleChange}
+                onSave={handleSave}
+                onCancel={handleCancel}
+                autoFocus
+              />
+            </React.Suspense>
+            {isEditing && (
+              <Flex align="flex-end" gap={8}>
+                <ButtonSmall type="submit" borderOnHover>
+                  {t("Save")}
+                </ButtonSmall>
+                <ButtonSmall onClick={handleCancel} neutral borderOnHover>
+                  {t("Cancel")}
+                </ButtonSmall>
+              </Flex>
+            )}
+            <ResizingHeightContainer hideOverflow>
+              {!!comment.reactions.length && (
+                <ReactionListContainer gap={6} align="center">
+                  <ReactionList
+                    model={comment}
+                    onAddReaction={handleAddReaction}
+                    onRemoveReaction={handleRemoveReaction}
+                    picker={
+                      !comment.isResolved ? (
+                        <Action
+                          as={ReactionPicker}
+                          onSelect={handleAddReaction}
+                          size={28}
+                          $rounded
+                        />
+                      ) : undefined
+                    }
+                  />
+                </ReactionListContainer>
+              )}
+            </ResizingHeightContainer>
+          </Body>
+          <EventBoundary>
+            {!isEditing && (
+              <Actions gap={4}>
+                {!comment.isResolved && (
+                  <>
+                    {firstOfThread && (
+                      <ResolveButton
+                        onUpdate={handleUpdate}
+                        comment={comment}
+                      />
+                    )}
+                    <Action
+                      as={ReactionPicker}
+                      onSelect={handleAddReaction}
+                      open={isPickerOpen}
+                      onOpenChange={handlePickerOpenChange}
+                      anchorRect={pickerAnchor}
+                      $rounded
+                    />
+                  </>
+                )}
+                <Action
+                  as={CommentMenu}
+                  comment={comment}
+                  onEdit={handleEdit}
+                  onDelete={handleDelete}
+                  onUpdate={handleUpdate}
+                />
+              </Actions>
+            )}
+          </EventBoundary>
+        </Bubble>
+      </CommentContextMenu>
     </Flex>
   );
 }

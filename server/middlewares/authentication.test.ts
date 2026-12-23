@@ -1,6 +1,5 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
-import type { DefaultState } from "koa";
 import { HttpResponse, http } from "msw";
 import { AUTH_TYPE_SSO } from "@shared/constants";
 import { errToString } from "@shared/utils/error";
@@ -19,6 +18,7 @@ import { User } from "@server/models";
 import { sequelize } from "@server/storage/database";
 import { server } from "@server/test/msw";
 import { buildMockContext } from "@server/test/support";
+import type { AppContext } from "@server/types";
 import { AuthenticationType } from "@server/types";
 import { MpassTestIssuer } from "@server/test/mpassTokens";
 import { JWT_COOKIE_TTL_DAYS } from "@server/utils/authentication";
@@ -79,61 +79,49 @@ function createCtx(overrides: CtxOverrides = {}) {
 describe("Authentication middleware", () => {
   describe("with session JWT", () => {
     it("should authenticate with correct session token", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth();
-      await authMiddleware(
-        buildMockContext({
-          request: {
-            get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
-          },
-          state,
-          cache: {},
-        }),
-        vi.fn()
-      );
-      expect(state.auth.user.id).toEqual(user.id);
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
+        },
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
 
     it("should return error with invalid session token", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth();
 
       try {
-        await authMiddleware(
-          buildMockContext({
-            request: {
-              get: vi.fn(() => `Bearer ${user.getSessionToken()}error`),
-            },
-            state,
-            cache: {},
-          }),
-          vi.fn()
-        );
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn(() => `Bearer ${user.getSessionToken()}error`),
+          },
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
       } catch (e) {
         expect(errToString(e)).toBe("Invalid token");
       }
     });
 
     it("should return error if AuthenticationType mismatches", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth({
         type: AuthenticationType.API,
       });
 
       try {
-        await authMiddleware(
-          buildMockContext({
-            request: {
-              get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
-            },
-            state,
-            cache: {},
-          }),
-          vi.fn()
-        );
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
+          },
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
       } catch (e) {
         expect(errToString(e)).toBe("Invalid authentication type");
       }
@@ -142,24 +130,19 @@ describe("Authentication middleware", () => {
 
   describe("with API key", () => {
     it("should authenticate user with valid API key", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth();
       const key = await buildApiKey({ userId: user.id });
-      await authMiddleware(
-        buildMockContext({
-          request: {
-            get: vi.fn(() => `Bearer ${key.value}`),
-          },
-          state,
-          cache: {},
-        }),
-        vi.fn()
-      );
-      expect(state.auth.user.id).toEqual(user.id);
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn(() => `Bearer ${key.value}`),
+        },
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
     it("should authenticate with global read scope on read endpoints", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth();
       const key = await buildApiKey({
@@ -167,23 +150,20 @@ describe("Authentication middleware", () => {
         scope: [Scope.Read],
       });
 
-      await authMiddleware(
-        buildMockContext({
-          originalUrl: "/api/auth.info",
-          request: {
-            url: "/auth.info",
-            get: vi.fn(() => `Bearer ${key.value}`),
-          },
-          state,
-          cache: {},
-        }),
-        vi.fn()
-      );
-      expect(state.auth.user.id).toEqual(user.id);
+      const ctx = buildMockContext({
+        originalUrl: "/api/auth.info",
+        request: {
+          url: "/auth.info",
+          get: vi.fn(() => `Bearer ${key.value}`),
+        },
+        cache: {},
+      });
+
+      await authMiddleware(ctx, vi.fn());
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
 
     it("should return 403 authorization error when scope does not match", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth();
       const key = await buildApiKey({
@@ -192,18 +172,15 @@ describe("Authentication middleware", () => {
       });
 
       try {
-        await authMiddleware(
-          buildMockContext({
-            originalUrl: "/api/documents.create",
-            request: {
-              url: "/documents.create",
-              get: vi.fn(() => `Bearer ${key.value}`),
-            },
-            state,
-            cache: {},
-          }),
-          vi.fn()
-        );
+        const ctx = buildMockContext({
+          originalUrl: "/api/documents.create",
+          request: {
+            url: "/documents.create",
+            get: vi.fn(() => `Bearer ${key.value}`),
+          },
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
         throw new Error("Expected error to be thrown");
       } catch (e) {
         expect(e).toHaveProperty("status", 403);
@@ -215,20 +192,16 @@ describe("Authentication middleware", () => {
     });
 
     it("should return error with invalid API key", async () => {
-      const state = {} as DefaultState;
       const authMiddleware = auth();
 
       try {
-        await authMiddleware(
-          buildMockContext({
-            request: {
-              get: vi.fn(() => `Bearer ${randomString(38)}`),
-            },
-            state,
-            cache: {},
-          }),
-          vi.fn()
-        );
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn(() => `Bearer ${randomString(38)}`),
+          },
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
       } catch (e) {
         expect(errToString(e)).toBe("Invalid API key");
       }
@@ -237,7 +210,6 @@ describe("Authentication middleware", () => {
 
   describe("with OAuth access token", () => {
     it("should authenticate user with valid OAuth access token", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth();
       const authentication = await buildOAuthAuthentication({
@@ -245,23 +217,20 @@ describe("Authentication middleware", () => {
         scope: [Scope.Read],
       });
 
-      await authMiddleware(
-        buildMockContext({
-          originalUrl: "/api/users.info",
-          request: {
-            url: "/users.info",
-            get: vi.fn(() => `Bearer ${authentication.accessToken}`),
-          },
-          state,
-          cache: {},
-        }),
-        vi.fn()
-      );
-      expect(state.auth.user.id).toEqual(user.id);
+      const ctx = buildMockContext({
+        originalUrl: "/api/users.info",
+        request: {
+          url: "/users.info",
+          get: vi.fn(() => `Bearer ${authentication.accessToken}`),
+        },
+        cache: {},
+      });
+
+      await authMiddleware(ctx, vi.fn());
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
 
     it("should return error with invalid scope", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const authMiddleware = auth();
       const authentication = await buildOAuthAuthentication({
@@ -270,18 +239,15 @@ describe("Authentication middleware", () => {
       });
 
       try {
-        await authMiddleware(
-          buildMockContext({
-            originalUrl: "/api/documents.create",
-            request: {
-              url: "/documents.create",
-              get: vi.fn(() => `Bearer ${authentication.accessToken}`),
-            },
-            state,
-            cache: {},
-          }),
-          vi.fn()
-        );
+        const ctx = buildMockContext({
+          originalUrl: "/api/documents.create",
+          request: {
+            url: "/documents.create",
+            get: vi.fn(() => `Bearer ${authentication.accessToken}`),
+          },
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
       } catch (e) {
         expect(errToString(e)).toContain(
           "does not have access to this resource"
@@ -327,20 +293,16 @@ describe("Authentication middleware", () => {
   });
 
   it("should return error message if no auth token is available", async () => {
-    const state = {} as DefaultState;
     const authMiddleware = auth();
 
     try {
-      await authMiddleware(
-        buildMockContext({
-          request: {
-            get: vi.fn(() => "error"),
-          },
-          state,
-          cache: {},
-        }),
-        vi.fn()
-      );
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn(() => "error"),
+        },
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
     } catch (e) {
       expect(errToString(e)).toBe(
         'Bad Authorization header format. Format is "Authorization: Bearer <token>"'
@@ -349,27 +311,22 @@ describe("Authentication middleware", () => {
   });
 
   it("should allow passing session token in a cookie", async () => {
-    const state = {} as DefaultState;
     const user = await buildUser();
     const authMiddleware = auth();
-    await authMiddleware(
-      buildMockContext({
-        request: {
-          get: vi.fn(() => null),
-        },
-        cookies: {
-          get: vi.fn(() => user.getSessionToken()),
-        },
-        state,
-        cache: {},
-      }),
-      vi.fn()
-    );
-    expect(state.auth.user.id).toEqual(user.id);
+    const ctx = buildMockContext({
+      request: {
+        get: vi.fn(() => null),
+      },
+      cookies: {
+        get: vi.fn(() => user.getSessionToken()),
+      },
+      cache: {},
+    });
+    await authMiddleware(ctx, vi.fn());
+    expect(ctx.auth?.user.id).toEqual(user.id);
   });
 
   it("should return error with session token as a GET param", async () => {
-    const state = {} as DefaultState;
     const user = await buildUser();
     const authMiddleware = auth();
 
@@ -382,7 +339,6 @@ describe("Authentication middleware", () => {
               token: user.getSessionToken(),
             },
           },
-          state,
           cache: {},
         }),
         vi.fn()
@@ -393,7 +349,6 @@ describe("Authentication middleware", () => {
   });
 
   it("should return error with session token in body params", async () => {
-    const state = {} as DefaultState;
     const user = await buildUser();
     const authMiddleware = auth();
 
@@ -406,7 +361,6 @@ describe("Authentication middleware", () => {
               token: user.getSessionToken(),
             },
           },
-          state,
           cache: {},
         }),
         vi.fn()
@@ -417,7 +371,6 @@ describe("Authentication middleware", () => {
   });
 
   it("should not accept transfer token as a GET param", async () => {
-    const state = {} as DefaultState;
     const user = await buildUser();
     const authMiddleware = auth();
 
@@ -430,7 +383,6 @@ describe("Authentication middleware", () => {
               token: user.getTransferToken(),
             },
           },
-          state,
           cache: {},
         }),
         vi.fn()
@@ -441,7 +393,6 @@ describe("Authentication middleware", () => {
   });
 
   it("should not accept transfer token in the Authorization header", async () => {
-    const state = {} as DefaultState;
     const user = await buildUser();
     const authMiddleware = auth();
 
@@ -451,7 +402,6 @@ describe("Authentication middleware", () => {
           request: {
             get: vi.fn(() => `Bearer ${user.getTransferToken()}`),
           },
-          state,
           cache: {},
         }),
         vi.fn()
@@ -460,7 +410,6 @@ describe("Authentication middleware", () => {
   });
 
   it("should return an error for suspended users", async () => {
-    const state = {} as DefaultState;
     const admin = await buildAdmin();
     const user = await buildUser({
       suspendedAt: new Date(),
@@ -470,16 +419,13 @@ describe("Authentication middleware", () => {
     let error;
 
     try {
-      await authMiddleware(
-        buildMockContext({
-          request: {
-            get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
-          },
-          state,
-          cache: {},
-        }),
-        vi.fn()
-      );
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
+        },
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
     } catch (err) {
       error = err;
     }
@@ -506,75 +452,63 @@ describe("Authentication middleware", () => {
     it("should authenticate an existing user via X-Auth-Request-Email", async () => {
       const team = await buildTeam();
       const user = await buildUser({ teamId: team.id });
-      const state = {} as DefaultState;
       const authMiddleware = auth();
 
-      await authMiddleware(
-        {
-          // @ts-expect-error mock request
-          request: {
-            get: vi.fn((header: string) => {
-              if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                return user.email!;
-              }
-              const proof = mpass.proofHeaders(user.email!)[header];
-              if (proof) {
-                return proof;
-              }
-              return "";
-            }),
-          },
-          // @ts-expect-error mock cookies
-          cookies: { get: vi.fn(() => undefined), set: vi.fn() },
-          state,
-          ip: "127.0.0.1",
-          cache: {},
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn((header: string) => {
+            if (header === EDGE_SECRET_HEADER) {
+              return EDGE_SECRET;
+            }
+            if (header === "x-auth-request-email") {
+              return user.email!;
+            }
+            const proof = mpass.proofHeaders(user.email!)[header];
+            if (proof) {
+              return proof;
+            }
+            return "";
+          }),
         },
-        vi.fn()
-      );
+        cookies: { get: vi.fn(() => undefined), set: vi.fn() },
+        ip: "127.0.0.1",
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
 
-      expect(state.auth.user.id).toEqual(user.id);
-      expect(state.auth.service).toEqual(FORWARDAUTH_SERVICE);
-      expect(state.auth.type).toEqual(AuthenticationType.APP);
+      expect(ctx.auth?.user.id).toEqual(user.id);
+      expect(ctx.auth?.service).toEqual(FORWARDAUTH_SERVICE);
+      expect(ctx.auth?.type).toEqual(AuthenticationType.APP);
     });
 
     it("should issue the accessToken cookie with a 7-day expiry", async () => {
       const team = await buildTeam();
       const user = await buildUser({ teamId: team.id });
-      const state = {} as DefaultState;
       const authMiddleware = auth();
       const cookiesSet = vi.fn();
       const before = Date.now();
 
-      await authMiddleware(
-        {
-          // @ts-expect-error mock request
-          request: {
-            get: vi.fn((header: string) => {
-              if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                return user.email!;
-              }
-              const proof = mpass.proofHeaders(user.email!)[header];
-              if (proof) {
-                return proof;
-              }
-              return "";
-            }),
-          },
-          // @ts-expect-error mock cookies
-          cookies: { get: vi.fn(() => undefined), set: cookiesSet },
-          state,
-          ip: "127.0.0.1",
-          cache: {},
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn((header: string) => {
+            if (header === EDGE_SECRET_HEADER) {
+              return EDGE_SECRET;
+            }
+            if (header === "x-auth-request-email") {
+              return user.email!;
+            }
+            const proof = mpass.proofHeaders(user.email!)[header];
+            if (proof) {
+              return proof;
+            }
+            return "";
+          }),
         },
-        vi.fn()
-      );
+        cookies: { get: vi.fn(() => undefined), set: cookiesSet },
+        ip: "127.0.0.1",
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
 
       const accessTokenCall = cookiesSet.mock.calls.find(
         (call) => call[0] === "accessToken"
@@ -591,38 +525,32 @@ if (header === "x-auth-request-email") {
 
     describe("session cookie issuance", () => {
       async function authenticateWithHeaders(headers: Record<string, string>) {
-        const state = {} as DefaultState;
         const cookiesSet = vi.fn();
 
-        await auth()(
-          buildMockContext({
-            request: {
-              get: vi.fn(
-                (header: string) => headers[header.toLowerCase()] ?? ""
-              ),
-            },
-            cookies: { get: vi.fn(() => undefined), set: cookiesSet },
-            state,
-            ip: "127.0.0.1",
-            cache: {},
-          }),
-          vi.fn()
-        );
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn((header: string) => headers[header.toLowerCase()] ?? ""),
+          },
+          cookies: { get: vi.fn(() => undefined), set: cookiesSet },
+          ip: "127.0.0.1",
+          cache: {},
+        });
+        await auth()(ctx, vi.fn());
 
         const cookieNames = cookiesSet.mock.calls.map((call) => call[0]);
-        return { state, cookieNames };
+        return { ctx, cookieNames };
       }
 
       it("should issue session cookies on the proxy transport", async () => {
         const user = await buildUser();
 
-        const { state, cookieNames } = await authenticateWithHeaders({
+        const { ctx, cookieNames } = await authenticateWithHeaders({
           "x-auth-request-email": user.email!,
           ...mpass.proofHeaders(user.email!),
           [EDGE_SECRET_HEADER]: EDGE_SECRET,
         });
 
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
         expect(cookieNames).toEqual(
           expect.arrayContaining(["accessToken", "lastSignedIn"])
         );
@@ -636,14 +564,14 @@ if (header === "x-auth-request-email") {
           FORWARDAUTH_SERVICE
         );
 
-        const { state, cookieNames } = await authenticateWithHeaders({
+        const { ctx, cookieNames } = await authenticateWithHeaders({
           authorization: `Bearer ${forwardAuthJwt}`,
           "x-auth-request-email": user.email!,
           [EDGE_SECRET_HEADER]: EDGE_SECRET,
         });
 
-        expect(state.auth.user.id).toEqual(user.id);
-        expect(state.auth.service).toEqual(FORWARDAUTH_SERVICE);
+        expect(ctx.auth?.user.id).toEqual(user.id);
+        expect(ctx.auth?.service).toEqual(FORWARDAUTH_SERVICE);
         expect(cookieNames).toEqual([]);
       });
     });
@@ -653,40 +581,31 @@ if (header === "x-auth-request-email") {
         transports: NonNullable<Parameters<typeof auth>[0]>["transports"],
         email: string
       ) {
-        const state = {} as DefaultState;
         const headers: Record<string, string> = {
           "x-auth-request-email": email,
           ...mpass.proofHeaders(email),
           [EDGE_SECRET_HEADER]: EDGE_SECRET,
         };
-        const run = auth({ transports })(
-          buildMockContext({
-            request: {
-              get: vi.fn(
-                (header: string) => headers[header.toLowerCase()] ?? ""
-              ),
-            },
-            cookies: { get: vi.fn(() => undefined), set: vi.fn() },
-            state,
-            ip: "127.0.0.1",
-            cache: {},
-          }),
-          vi.fn()
-        );
-        return { state, run };
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn((header: string) => headers[header.toLowerCase()] ?? ""),
+          },
+          cookies: { get: vi.fn(() => undefined), set: vi.fn() },
+          ip: "127.0.0.1",
+          cache: {},
+        });
+        const run = auth({ transports })(ctx, vi.fn());
+        return { ctx, run };
       }
 
       it("should honour the proxy identity when the proxy transport is allowed", async () => {
         const user = await buildUser();
 
-        const { state, run } = authenticateVia(
-          ["cookie", "proxy"],
-          user.email!
-        );
+        const { ctx, run } = authenticateVia(["cookie", "proxy"], user.email!);
         await run;
 
-        expect(state.auth.user.id).toEqual(user.id);
-        expect(state.auth.service).toEqual(FORWARDAUTH_SERVICE);
+        expect(ctx.auth?.user.id).toEqual(user.id);
+        expect(ctx.auth?.service).toEqual(FORWARDAUTH_SERVICE);
       });
 
       it("should ignore the proxy identity when the proxy transport is not allowed", async () => {
@@ -700,84 +619,72 @@ if (header === "x-auth-request-email") {
 
     it("should provision a new user when X-Auth-Request-Email is unknown", async () => {
       await buildTeam();
-      const state = {} as DefaultState;
       const authMiddleware = auth();
       const newEmail = `newuser-${randomString(6)}@example.com`;
 
-      await authMiddleware(
-        {
-          // @ts-expect-error mock request
-          request: {
-            get: vi.fn((header: string) => {
-              if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                return newEmail;
-              }
-              const proof = mpass.proofHeaders(newEmail)[header];
-              if (proof) {
-                return proof;
-              }
-              return "";
-            }),
-          },
-          // @ts-expect-error mock cookies
-          cookies: { get: vi.fn(() => undefined), set: vi.fn() },
-          state,
-          ip: "127.0.0.1",
-          cache: {},
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn((header: string) => {
+            if (header === EDGE_SECRET_HEADER) {
+              return EDGE_SECRET;
+            }
+            if (header === "x-auth-request-email") {
+              return newEmail;
+            }
+            const proof = mpass.proofHeaders(newEmail)[header];
+            if (proof) {
+              return proof;
+            }
+            return "";
+          }),
         },
-        vi.fn()
-      );
+        cookies: { get: vi.fn(() => undefined), set: vi.fn() },
+        ip: "127.0.0.1",
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
 
       const provisioned = await User.findOne({
         where: { email: newEmail.toLowerCase() },
       });
       expect(provisioned).not.toBeNull();
-      expect(state.auth.user.email).toEqual(newEmail.toLowerCase());
-      expect(state.auth.user.name).toEqual(
-        newEmail.toLowerCase().split("@")[0]
-      );
+      expect(ctx.auth?.user.email).toEqual(newEmail.toLowerCase());
+      expect(ctx.auth?.user.name).toEqual(newEmail.toLowerCase().split("@")[0]);
     });
 
     it("should use askii.ai domain when X-Auth-Request-Email is not a valid email and DEFAULT_EMAIL_DOMAIN is unset", async () => {
       await buildTeam();
-      const state = {} as DefaultState;
       const authMiddleware = auth();
       const localPart = `user-${randomString(6)}`;
       const savedDomain = env.DEFAULT_EMAIL_DOMAIN;
       env.DEFAULT_EMAIL_DOMAIN = "askii.ai";
 
       try {
-        await authMiddleware(
-          {
-            // @ts-expect-error mock request
-            request: {
-              get: vi.fn((header: string) => {
-                if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                  return localPart;
-                }
-                const proof = mpass.proofHeaders(localPart)[header];
-                if (proof) {
-                  return proof;
-                }
-                return "";
-              }),
-            },
-            // @ts-expect-error mock cookies
-            cookies: { get: vi.fn(() => undefined), set: vi.fn() },
-            state,
-            ip: "127.0.0.1",
-            cache: {},
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn((header: string) => {
+              if (header === EDGE_SECRET_HEADER) {
+                return EDGE_SECRET;
+              }
+              if (header === "x-auth-request-email") {
+                return localPart;
+              }
+              const proof = mpass.proofHeaders(localPart)[header];
+              if (proof) {
+                return proof;
+              }
+              return "";
+            }),
           },
-          vi.fn()
-        );
+          cookies: { get: vi.fn(() => undefined), set: vi.fn() },
+          ip: "127.0.0.1",
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
 
-        expect(state.auth.user.email).toEqual(`${localPart.toLowerCase()}@askii.ai`);
+        expect(ctx.auth?.user.email).toEqual(
+          `${localPart.toLowerCase()}@askii.ai`
+        );
       } finally {
         env.DEFAULT_EMAIL_DOMAIN = savedDomain;
       }
@@ -785,48 +692,39 @@ if (header === "x-auth-request-email") {
 
     it("should refuse a forwarded email with no local part", async () => {
       await buildTeam();
-      const state = {} as DefaultState;
       const authMiddleware = auth();
 
       // "@example.com" normalises to "@<DEFAULT_EMAIL_DOMAIN>", an address
       // Outline built itself with no mPass id in it, so the identity binding
       // refuses it before provisioning is attempted.
-      await expect(
-        authMiddleware(
-          {
-            // @ts-expect-error mock request
-            request: {
-              get: vi.fn((header: string) => {
-                if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                  return "@example.com";
-                }
-                const proof = mpass.proofHeaders("@example.com", "mpass-1")[
-                  header
-                ];
-                if (proof) {
-                  return proof;
-                }
-                return "";
-              }),
-            },
-            // @ts-expect-error mock cookies
-            cookies: { get: vi.fn(() => undefined), set: vi.fn() },
-            state,
-            ip: "127.0.0.1",
-            cache: {},
-          },
-          vi.fn()
-        )
-      ).rejects.toThrow("Access denied");
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn((header: string) => {
+            if (header === EDGE_SECRET_HEADER) {
+              return EDGE_SECRET;
+            }
+            if (header === "x-auth-request-email") {
+              return "@example.com";
+            }
+            const proof = mpass.proofHeaders("@example.com", "mpass-1")[header];
+            if (proof) {
+              return proof;
+            }
+            return "";
+          }),
+        },
+        cookies: { get: vi.fn(() => undefined), set: vi.fn() },
+        ip: "127.0.0.1",
+        cache: {},
+      });
+      await expect(authMiddleware(ctx, vi.fn())).rejects.toThrow(
+        "Access denied"
+      );
     });
 
     it("should not match existing users via SQL LIKE wildcard characters", async () => {
       const team = await buildTeam();
       const existingUser = await buildUser({ teamId: team.id });
-      const state = {} as DefaultState;
       const authMiddleware = auth();
 
       // RFC-5321 allows `%` and `_` in the local part, so this is a
@@ -839,38 +737,33 @@ if (header === "x-auth-request-email") {
       // impersonated either way.
       const wildcardEmail = "attacker%_@evil.example.com";
 
-      await authMiddleware(
-        {
-          // @ts-expect-error mock request
-          request: {
-            get: vi.fn((header: string) => {
-              if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                return wildcardEmail;
-              }
-              const proof = mpass.proofHeaders(wildcardEmail)[header];
-              if (proof) {
-                return proof;
-              }
-              return "";
-            }),
-          },
-          // @ts-expect-error mock cookies
-          cookies: { get: vi.fn(() => undefined), set: vi.fn() },
-          state,
-          ip: "127.0.0.1",
-          cache: {},
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn((header: string) => {
+            if (header === EDGE_SECRET_HEADER) {
+              return EDGE_SECRET;
+            }
+            if (header === "x-auth-request-email") {
+              return wildcardEmail;
+            }
+            const proof = mpass.proofHeaders(wildcardEmail)[header];
+            if (proof) {
+              return proof;
+            }
+            return "";
+          }),
         },
-        vi.fn()
-      );
+        cookies: { get: vi.fn(() => undefined), set: vi.fn() },
+        ip: "127.0.0.1",
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
 
-      expect(state.auth.user.id).not.toEqual(existingUser.id);
-      expect(state.auth.user.email).not.toEqual(existingUser.email);
+      expect(ctx.auth?.user.id).not.toEqual(existingUser.id);
+      expect(ctx.auth?.user.email).not.toEqual(existingUser.email);
       // Provisioned user's email is the exact wildcard string, not a
       // value resolved by pattern matching against existingUser.
-      expect(state.auth.user.email).toEqual(wildcardEmail);
+      expect(ctx.auth?.user.email).toEqual(wildcardEmail);
     });
 
     it("should take the advisory lock before creating the ForwardAuth user", async () => {
@@ -888,35 +781,29 @@ if (header === "x-auth-request-email") {
       const createSpy = vi.spyOn(User, "create");
 
       try {
-        const state = {} as DefaultState;
         const authMiddleware = auth();
 
-        await authMiddleware(
-          {
-            // @ts-expect-error mock request
-            request: {
-              get: vi.fn((header: string) => {
-                if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                  return newEmail;
-                }
-                const proof = mpass.proofHeaders(newEmail)[header];
-                if (proof) {
-                  return proof;
-                }
-                return "";
-              }),
-            },
-            // @ts-expect-error mock cookies
-            cookies: { get: vi.fn(() => undefined), set: vi.fn() },
-            state,
-            ip: "127.0.0.1",
-            cache: {},
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn((header: string) => {
+              if (header === EDGE_SECRET_HEADER) {
+                return EDGE_SECRET;
+              }
+              if (header === "x-auth-request-email") {
+                return newEmail;
+              }
+              const proof = mpass.proofHeaders(newEmail)[header];
+              if (proof) {
+                return proof;
+              }
+              return "";
+            }),
           },
-          vi.fn()
-        );
+          cookies: { get: vi.fn(() => undefined), set: vi.fn() },
+          ip: "127.0.0.1",
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
 
         // 1. The advisory lock was acquired at least once with the
         //    email-keyed hash. Any sequelize.query() call whose first
@@ -954,7 +841,6 @@ if (header === "x-auth-request-email") {
       const team = await buildTeam();
       const alice = await buildUser({ teamId: team.id });
       const bob = await buildUser({ teamId: team.id });
-      const state = {} as DefaultState;
       const authMiddleware = auth();
 
       let err: MiddlewareError | undefined;
@@ -962,39 +848,34 @@ if (header === "x-auth-request-email") {
       const aliceJwt = alice.getSessionToken();
 
       try {
-        await authMiddleware(
-          {
-            // @ts-expect-error mock request
-            request: {
-              get: vi.fn((header: string) => {
-                if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                  return bob.email!;
-                }
-                const proof = mpass.proofHeaders(bob.email!)[header];
-                if (proof) {
-                  return proof;
-                }
-                return "";
-              }),
-            },
-            // @ts-expect-error mock cookies
-            cookies: {
-              get: vi.fn((key: string) => {
-                if (key === "accessToken") {
-                  return aliceJwt;
-                }
-                return undefined;
-              }),
-            },
-            state,
-            ip: "127.0.0.1",
-            cache: {},
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn((header: string) => {
+              if (header === EDGE_SECRET_HEADER) {
+                return EDGE_SECRET;
+              }
+              if (header === "x-auth-request-email") {
+                return bob.email!;
+              }
+              const proof = mpass.proofHeaders(bob.email!)[header];
+              if (proof) {
+                return proof;
+              }
+              return "";
+            }),
           },
-          vi.fn()
-        );
+          cookies: {
+            get: vi.fn((key: string) => {
+              if (key === "accessToken") {
+                return aliceJwt;
+              }
+              return undefined;
+            }),
+          },
+          ip: "127.0.0.1",
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
       } catch (e) {
         err = e as MiddlewareError;
       }
@@ -1015,47 +896,41 @@ if (header === "x-auth-request-email") {
       // should not cause a forced re-auth.
       const team = await buildTeam();
       const user = await buildUser({ teamId: team.id });
-      const state = {} as DefaultState;
       const authMiddleware = auth();
       const userJwt = user.getSessionToken();
       const cookiesSet = vi.fn();
 
-      await authMiddleware(
-        {
-          // @ts-expect-error mock request
-          request: {
-            get: vi.fn((header: string) => {
-              if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                return user.email!;
-              }
-              const proof = mpass.proofHeaders(user.email!)[header];
-              if (proof) {
-                return proof;
-              }
-              return "";
-            }),
-          },
-          // @ts-expect-error mock cookies
-          cookies: {
-            get: vi.fn((key: string) => {
-              if (key === "accessToken") {
-                return userJwt;
-              }
-              return undefined;
-            }),
-            set: cookiesSet,
-          },
-          state,
-          ip: "127.0.0.1",
-          cache: {},
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn((header: string) => {
+            if (header === EDGE_SECRET_HEADER) {
+              return EDGE_SECRET;
+            }
+            if (header === "x-auth-request-email") {
+              return user.email!;
+            }
+            const proof = mpass.proofHeaders(user.email!)[header];
+            if (proof) {
+              return proof;
+            }
+            return "";
+          }),
         },
-        vi.fn()
-      );
+        cookies: {
+          get: vi.fn((key: string) => {
+            if (key === "accessToken") {
+              return userJwt;
+            }
+            return undefined;
+          }),
+          set: cookiesSet,
+        },
+        ip: "127.0.0.1",
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
 
-      expect(state.auth.user.id).toEqual(user.id);
+      expect(ctx.auth?.user.id).toEqual(user.id);
       expect(cookiesSet).not.toHaveBeenCalled();
     });
 
@@ -1068,50 +943,44 @@ if (header === "x-auth-request-email") {
       // request back to ForwardAuth on case-variant headers.
       const team = await buildTeam();
       const user = await buildUser({ teamId: team.id });
-      const state = {} as DefaultState;
       const authMiddleware = auth();
       const userJwt = user.getSessionToken();
       // user.email is canonical lowercase; header is uppercase + whitespace-padded.
       const variantHeader = `  ${user.email!.toUpperCase()}  `;
 
-      await authMiddleware(
-        {
-          // @ts-expect-error mock request
-          request: {
-            get: vi.fn((header: string) => {
-              if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                return variantHeader;
-              }
-              const proof = mpass.proofHeaders(variantHeader)[header];
-              if (proof) {
-                return proof;
-              }
-              return "";
-            }),
-          },
-          // @ts-expect-error mock cookies
-          cookies: {
-            get: vi.fn((key: string) => {
-              if (key === "accessToken") {
-                return userJwt;
-              }
-              return undefined;
-            }),
-            set: vi.fn(),
-          },
-          state,
-          ip: "127.0.0.1",
-          cache: {},
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn((header: string) => {
+            if (header === EDGE_SECRET_HEADER) {
+              return EDGE_SECRET;
+            }
+            if (header === "x-auth-request-email") {
+              return variantHeader;
+            }
+            const proof = mpass.proofHeaders(variantHeader)[header];
+            if (proof) {
+              return proof;
+            }
+            return "";
+          }),
         },
-        vi.fn()
-      );
+        cookies: {
+          get: vi.fn((key: string) => {
+            if (key === "accessToken") {
+              return userJwt;
+            }
+            return undefined;
+          }),
+          set: vi.fn(),
+        },
+        ip: "127.0.0.1",
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
 
       // No 401 thrown, no cookie cleared — request is authenticated as
       // the same user the JWT carries.
-      expect(state.auth.user.id).toEqual(user.id);
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
 
     describe("with a client-supplied fwd: token", () => {
@@ -1128,39 +997,35 @@ if (header === "x-auth-request-email") {
         query = {},
         cookie,
       }: ForgedRequest) {
-        const state = {} as DefaultState;
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn(
+              (header: string) =>
+                ({ [EDGE_SECRET_HEADER]: EDGE_SECRET, ...headers })[
+                  header.toLowerCase()
+                ] ?? ""
+            ),
+            body,
+            query,
+          },
+          cookies: {
+            get: vi.fn((key: string) =>
+              key === "accessToken" ? cookie : undefined
+            ),
+            set: vi.fn(),
+          },
+          ip: "127.0.0.1",
+          cache: {},
+        });
         let error: unknown;
 
         try {
-          await auth()(
-            buildMockContext({
-              request: {
-                get: vi.fn(
-                  (header: string) =>
-                    ({ [EDGE_SECRET_HEADER]: EDGE_SECRET, ...headers })[
-                      header.toLowerCase()
-                    ] ?? ""
-                ),
-                body,
-                query,
-              },
-              cookies: {
-                get: vi.fn((key: string) =>
-                  key === "accessToken" ? cookie : undefined
-                ),
-                set: vi.fn(),
-              },
-              state,
-              ip: "127.0.0.1",
-              cache: {},
-            }),
-            vi.fn()
-          );
+          await auth()(ctx, vi.fn());
         } catch (e) {
           error = e;
         }
 
-        return { state, error };
+        return { ctx, error };
       }
 
       const uniqueEmail = () => `${randomString(10).toLowerCase()}@example.com`;
@@ -1177,7 +1042,7 @@ if (header === "x-auth-request-email") {
       it("should reject a forged fwd: Bearer token even with a valid proxy header", async () => {
         const { attackerEmail, victimEmail } = await buildAttackerAndVictim();
 
-        const { state, error } = await authenticateForged({
+        const { ctx, error } = await authenticateForged({
           headers: {
             authorization: `Bearer fwd:${victimEmail}`,
             "x-auth-request-email": attackerEmail,
@@ -1185,37 +1050,37 @@ if (header === "x-auth-request-email") {
         });
 
         expect(error).toHaveProperty("status", 401);
-        expect(state.auth).toBeUndefined();
+        expect(ctx.auth).toBeUndefined();
       });
 
       it("should reject a forged fwd: token in the query string", async () => {
         const { attackerEmail, victimEmail } = await buildAttackerAndVictim();
 
-        const { state, error } = await authenticateForged({
+        const { ctx, error } = await authenticateForged({
           headers: { "x-auth-request-email": attackerEmail },
           query: { token: `fwd:${victimEmail}` },
         });
 
         expect(error).toHaveProperty("status", 401);
-        expect(state.auth).toBeUndefined();
+        expect(ctx.auth).toBeUndefined();
       });
 
       it("should reject a forged fwd: token in the request body", async () => {
         const { attackerEmail, victimEmail } = await buildAttackerAndVictim();
 
-        const { state, error } = await authenticateForged({
+        const { ctx, error } = await authenticateForged({
           headers: { "x-auth-request-email": attackerEmail },
           body: { token: `fwd:${victimEmail}` },
         });
 
         expect(error).toHaveProperty("status", 401);
-        expect(state.auth).toBeUndefined();
+        expect(ctx.auth).toBeUndefined();
       });
 
       it("should reject a forged fwd: accessToken cookie and clear it", async () => {
         const { attackerEmail, victimEmail } = await buildAttackerAndVictim();
 
-        const { state, error } = await authenticateForged({
+        const { ctx, error } = await authenticateForged({
           headers: { "x-auth-request-email": attackerEmail },
           cookie: `fwd:${victimEmail}`,
         });
@@ -1225,7 +1090,7 @@ if (header === "x-auth-request-email") {
           ["headers", "set-cookie"],
           expect.arrayContaining([expect.stringContaining("accessToken=;")])
         );
-        expect(state.auth).toBeUndefined();
+        expect(ctx.auth).toBeUndefined();
       });
 
       it("should not provision a user for a forged fwd: token", async () => {
@@ -1242,36 +1107,30 @@ if (header === "x-auth-request-email") {
 
     it("should not honour ForwardAuth headers when AUTH_TYPE is not SSO", async () => {
       env.AUTH_TYPE = undefined;
-      const state = {} as DefaultState;
       const authMiddleware = auth();
 
       try {
-        await authMiddleware(
-          {
-            // @ts-expect-error mock request
-            request: {
-              get: vi.fn((header: string) => {
-                if (header === EDGE_SECRET_HEADER) {
-return EDGE_SECRET;
-}
-if (header === "x-auth-request-email") {
-                  return "attacker@example.com";
-                }
-                const proof = mpass.proofHeaders("attacker@example.com")[header];
-                if (proof) {
-                  return proof;
-                }
-                return "";
-              }),
-              query: {},
-            },
-            // @ts-expect-error mock cookies
-            cookies: { get: vi.fn(() => undefined) },
-            state,
-            cache: {},
+        const ctx = buildMockContext({
+          request: {
+            get: vi.fn((header: string) => {
+              if (header === EDGE_SECRET_HEADER) {
+                return EDGE_SECRET;
+              }
+              if (header === "x-auth-request-email") {
+                return "attacker@example.com";
+              }
+              const proof = mpass.proofHeaders("attacker@example.com")[header];
+              if (proof) {
+                return proof;
+              }
+              return "";
+            }),
+            query: {},
           },
-          vi.fn()
-        );
+          cookies: { get: vi.fn(() => undefined) },
+          cache: {},
+        });
+        await authMiddleware(ctx, vi.fn());
         expect(true).toBe(false); // should not reach here
       } catch (e) {
         expect(errToString(e)).toEqual("Authentication required");
@@ -1280,7 +1139,6 @@ if (header === "x-auth-request-email") {
   });
 
   it("should return an error for deleted team", async () => {
-    const state = {} as DefaultState;
     const team = await buildTeam();
     const user = await buildUser({ teamId: team.id });
     await team.destroy();
@@ -1288,16 +1146,13 @@ if (header === "x-auth-request-email") {
     let error;
 
     try {
-      await authMiddleware(
-        buildMockContext({
-          request: {
-            get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
-          },
-          state,
-          cache: {},
-        }),
-        vi.fn()
-      );
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
+        },
+        cache: {},
+      });
+      await authMiddleware(ctx, vi.fn());
     } catch (err) {
       error = err;
     }
@@ -1306,7 +1161,6 @@ if (header === "x-auth-request-email") {
   });
   describe("with skip", () => {
     it("should ignore credentials when skip returns true", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const apiKey = await buildApiKey({
         userId: user.id,
@@ -1317,53 +1171,43 @@ if (header === "x-auth-request-email") {
         optional: true,
         skip: (ctx) => !!ctx.query.sig,
       });
-      await authMiddleware(
-        buildMockContext({
-          request: {
-            get: vi.fn(() => `Bearer ${apiKey.value}`),
-          },
-          query: { sig: "signature" },
-          originalUrl: "/api/files.get?sig=signature",
-          state,
-          cache: {},
-        }),
-        next
-      );
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn(() => `Bearer ${apiKey.value}`),
+        },
+        query: { sig: "signature" },
+        originalUrl: "/api/files.get?sig=signature",
+        cache: {},
+      });
+      await authMiddleware(ctx, next);
       expect(next).toHaveBeenCalled();
-      expect(state.auth).toEqual({});
+      expect(ctx.auth).toEqual({});
     });
 
     it("should authenticate when skip returns false", async () => {
-      const state = {} as DefaultState;
       const user = await buildUser();
       const next = vi.fn();
       const authMiddleware = auth({
         optional: true,
         skip: (ctx) => !!ctx.query.sig,
       });
-      await authMiddleware(
-        buildMockContext({
-          request: {
-            get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
-          },
-          query: {},
-          state,
-          cache: {},
-        }),
-        next
-      );
+      const ctx = buildMockContext({
+        request: {
+          get: vi.fn(() => `Bearer ${user.getSessionToken()}`),
+        },
+        query: {},
+        cache: {},
+      });
+      await authMiddleware(ctx, next);
       expect(next).toHaveBeenCalled();
-      expect(state.auth.user.id).toEqual(user.id);
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
   });
 });
 
 describe("Authentication middleware - cookie cleanup regression", () => {
   it("clears auth cookies on 401 when using cookie JWT (no Authorization header)", async () => {
-    const state = {} as DefaultState;
-
     const ctx = {
-      state,
       cache: {},
       request: {
         get: vi.fn(() => undefined),
@@ -1402,10 +1246,7 @@ describe("Authentication middleware - cookie cleanup regression", () => {
   });
 
   it("does NOT clear cookies when Authorization header is present", async () => {
-    const state = {} as DefaultState;
-
     const ctx = {
-      state,
       cache: {},
       request: {
         get: vi.fn((header: string) => {
@@ -1455,39 +1296,32 @@ describe("Authentication middleware - mPass edge trust", () => {
     cookie,
     remoteAddress = "172.18.0.9",
   }: EdgeRequest) {
-    const state = {} as DefaultState;
+    const ctx = buildMockContext({
+      request: {
+        get: vi.fn((header: string) => headers[header.toLowerCase()] ?? ""),
+        body: {},
+        query: {},
+      },
+      cookies: {
+        get: vi.fn((key: string) =>
+          key === "accessToken" ? cookie : undefined
+        ),
+        set: vi.fn(),
+      },
+      req: { socket: { remoteAddress } },
+      path: "/api/auth.info",
+      ip: "127.0.0.1",
+      cache: {},
+    });
     let error: unknown;
 
     try {
-      await auth()(
-        {
-          // @ts-expect-error mock request
-          request: {
-            get: vi.fn((header: string) => headers[header.toLowerCase()] ?? ""),
-            body: {},
-            query: {},
-          },
-          // @ts-expect-error mock cookies
-          cookies: {
-            get: vi.fn((key: string) =>
-              key === "accessToken" ? cookie : undefined
-            ),
-            set: vi.fn(),
-          },
-          // @ts-expect-error mock node request
-          req: { socket: { remoteAddress } },
-          path: "/api/auth.info",
-          state,
-          ip: "127.0.0.1",
-          cache: {},
-        },
-        vi.fn()
-      );
+      await auth()(ctx, vi.fn());
     } catch (e) {
       error = e;
     }
 
-    return { state, error };
+    return { ctx, error };
   }
 
   beforeEach(() => {
@@ -1507,7 +1341,7 @@ describe("Authentication middleware - mPass edge trust", () => {
     it("logs in a request that came through the edge", async () => {
       const user = await buildUser({ email: uniqueEmail() });
 
-      const { state, error } = await authenticate({
+      const { ctx, error } = await authenticate({
         headers: {
           "x-auth-request-email": user.email!,
           ...mpass.proofHeaders(user.email!),
@@ -1516,8 +1350,8 @@ describe("Authentication middleware - mPass edge trust", () => {
       });
 
       expect(error).toBeUndefined();
-      expect(state.auth.user.id).toEqual(user.id);
-      expect(state.auth.service).toEqual(FORWARDAUTH_SERVICE);
+      expect(ctx.auth?.user.id).toEqual(user.id);
+      expect(ctx.auth?.service).toEqual(FORWARDAUTH_SERVICE);
     });
 
     it.each([
@@ -1537,7 +1371,7 @@ describe("Authentication middleware - mPass edge trust", () => {
         });
 
         expect(forgedVictim.error).toHaveProperty("status", 401);
-        expect(forgedVictim.state.auth).toBeUndefined();
+        expect(forgedVictim.ctx.auth).toBeUndefined();
         expect(forgedStranger.error).toHaveProperty("status", 401);
         expect(await User.count({ where: { email: stranger } })).toBe(0);
       }
@@ -1629,13 +1463,13 @@ describe("Authentication middleware - mPass edge trust", () => {
       const user = await buildUser({ email: uniqueEmail() });
       const other = await buildUser({ email: uniqueEmail() });
 
-      const { state, error } = await authenticate({
+      const { ctx, error } = await authenticate({
         headers: { "x-auth-request-email": other.email! },
         cookie: user.getSessionToken(),
       });
 
       expect(error).toBeUndefined();
-      expect(state.auth.user.id).toEqual(user.id);
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
 
     it("still redirects a stale session on an edge-vouched identity switch", async () => {
@@ -1658,7 +1492,7 @@ describe("Authentication middleware - mPass edge trust", () => {
       const apiKey = await buildApiKey({ userId: user.id });
       const victim = await buildAdmin({ teamId: user.teamId });
 
-      const { state, error } = await authenticate({
+      const { ctx, error } = await authenticate({
         headers: {
           authorization: `Bearer ${apiKey.value}`,
           "x-auth-request-email": victim.email!,
@@ -1666,8 +1500,8 @@ describe("Authentication middleware - mPass edge trust", () => {
       });
 
       expect(error).toBeUndefined();
-      expect(state.auth.user.id).toEqual(user.id);
-      expect(state.auth.type).toEqual(AuthenticationType.API);
+      expect(ctx.auth?.user.id).toEqual(user.id);
+      expect(ctx.auth?.type).toEqual(AuthenticationType.API);
     });
   });
 
@@ -1683,12 +1517,12 @@ describe("Authentication middleware - mPass edge trust", () => {
     }
 
     function expectRefused(
-      result: { error: unknown; state: DefaultState },
+      result: { error: unknown; ctx: AppContext },
       warn: ReturnType<typeof vi.spyOn>,
       reason: string
     ) {
       expect(result.error).toHaveProperty("status", 401);
-      expect(result.state.auth).toBeUndefined();
+      expect(result.ctx.auth).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
         "mPass proxy login refused",
         expect.objectContaining({ reason })
@@ -1700,7 +1534,7 @@ describe("Authentication middleware - mPass edge trust", () => {
         const id = mpassId();
         const user = await buildUser({ email: uniqueEmail() });
 
-        const { state, error } = await proxyLogin({
+        const { ctx, error } = await proxyLogin({
           "x-auth-request-email": user.email!,
           "x-auth-request-user": cognitoSub(),
           "x-auth-request-preferred-username": id,
@@ -1708,28 +1542,28 @@ describe("Authentication middleware - mPass edge trust", () => {
         });
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
       });
 
       it("Bearer leg: the mpass-auth-proxy id token, email compared case-insensitively", async () => {
         const id = mpassId();
         const user = await buildUser({ email: uniqueEmail() });
 
-        const { state, error } = await proxyLogin({
+        const { ctx, error } = await proxyLogin({
           "x-auth-request-email": user.email!.toUpperCase(),
           "x-auth-request-preferred-username": id,
           "x-auth-request-access-token": mpass.idToken(id, user.email!),
         });
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
       });
 
       it("access-agent mint: id-token email, cognito:username and the access token", async () => {
         const id = mpassId();
         const user = await buildUser({ email: uniqueEmail() });
 
-        const { state, error } = await proxyLogin({
+        const { ctx, error } = await proxyLogin({
           "x-auth-request-email": user.email!,
           "x-auth-request-preferred-username": id,
           "x-auth-request-access-token": mpass.accessToken(id, {
@@ -1738,7 +1572,7 @@ describe("Authentication middleware - mPass edge trust", () => {
         });
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
       });
 
       it.each([
@@ -1749,28 +1583,28 @@ describe("Authentication middleware - mPass edge trust", () => {
         async (_label, emailFor) => {
           const id = mpassId();
 
-          const { state, error } = await proxyLogin({
+          const { ctx, error } = await proxyLogin({
             "x-auth-request-email": emailFor(id),
             "x-auth-request-preferred-username": id,
             "x-auth-request-access-token": mpass.accessToken(id),
           });
 
           expect(error).toBeUndefined();
-          expect(state.auth.service).toEqual(FORWARDAUTH_SERVICE);
+          expect(ctx.auth?.service).toEqual(FORWARDAUTH_SERVICE);
         }
       );
 
       it("browser SSO, capture off: the bare mPass id as the email and the Cognito sub", async () => {
         const id = mpassId();
 
-        const { state, error } = await proxyLogin({
+        const { ctx, error } = await proxyLogin({
           "x-auth-request-email": id,
           "x-auth-request-user": cognitoSub(),
           "x-auth-request-access-token": mpass.accessToken(id),
         });
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.email).toEqual(`${id}@askii.ai`);
+        expect(ctx.auth?.user.email).toEqual(`${id}@askii.ai`);
       });
 
       it("a real address on the synthetic domain", async () => {
@@ -1779,28 +1613,31 @@ describe("Authentication middleware - mPass edge trust", () => {
           email: `jane.${randomString(6).toLowerCase()}@askii.ai`,
         });
 
-        const { state, error } = await proxyLogin({
+        const { ctx, error } = await proxyLogin({
           "x-auth-request-email": user.email!,
           "x-auth-request-preferred-username": id,
           "x-auth-request-access-token": mpass.accessToken(id),
         });
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
       });
 
       it("an id token whose email claim is Cognito's placeholder", async () => {
         const id = mpassId();
         const user = await buildUser({ email: uniqueEmail() });
 
-        const { state, error } = await proxyLogin({
+        const { ctx, error } = await proxyLogin({
           "x-auth-request-email": user.email!,
           "x-auth-request-preferred-username": id,
-          "x-auth-request-access-token": mpass.idToken(id, "cognito:default_val"),
+          "x-auth-request-access-token": mpass.idToken(
+            id,
+            "cognito:default_val"
+          ),
         });
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
       });
     });
 
@@ -1866,7 +1703,9 @@ describe("Authentication middleware - mPass edge trust", () => {
 
       it("a synthetic email that names another mPass id", async () => {
         const warn = vi.spyOn(Logger, "warn");
-        const victim = await buildAdmin({ email: `${numericMpassId()}@askii.ai` });
+        const victim = await buildAdmin({
+          email: `${numericMpassId()}@askii.ai`,
+        });
         const id = mpassId();
 
         const result = await proxyLogin({
@@ -1946,7 +1785,7 @@ describe("Authentication middleware - mPass edge trust", () => {
     it("leaves an established cookie session to the stale-session check", async () => {
       const user = await buildUser({ email: uniqueEmail() });
 
-      const { state, error } = await authenticate({
+      const { ctx, error } = await authenticate({
         headers: {
           "x-auth-request-email": user.email!,
           [EDGE_SECRET_HEADER]: EDGE_SECRET,
@@ -1955,7 +1794,7 @@ describe("Authentication middleware - mPass edge trust", () => {
       });
 
       expect(error).toBeUndefined();
-      expect(state.auth.user.id).toEqual(user.id);
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
   });
 
@@ -2026,10 +1865,10 @@ describe("Authentication middleware - mPass edge trust", () => {
     it("logs in a member of this corporation with a verified token", async () => {
       serveJwks(() => HttpResponse.json(jwks));
 
-      const { user, state, error } = await edgeLogin(token());
+      const { user, ctx, error } = await edgeLogin(token());
 
       expect(error).toBeUndefined();
-      expect(state.auth.user.id).toEqual(user.id);
+      expect(ctx.auth?.user.id).toEqual(user.id);
     });
 
     it.each([
@@ -2047,10 +1886,10 @@ describe("Authentication middleware - mPass edge trust", () => {
       serveJwks(() => HttpResponse.json(jwks));
       const warn = vi.spyOn(Logger, "warn");
 
-      const { state, error } = await edgeLogin(accessToken());
+      const { ctx, error } = await edgeLogin(accessToken());
 
       expect(error).toHaveProperty("status", 401);
-      expect(state.auth).toBeUndefined();
+      expect(ctx.auth).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
         "mPass proxy login refused",
         expect.objectContaining({ reason })
@@ -2138,10 +1977,10 @@ describe("Authentication middleware - mPass edge trust", () => {
               ? token({ exp: Math.floor(Date.now() / 1000) - 600 })
               : token();
 
-          const { user, state, error } = await establishedRequest(accessToken);
+          const { user, ctx, error } = await establishedRequest(accessToken);
 
           expect(error).toBeUndefined();
-          expect(state.auth.user.id).toEqual(user.id);
+          expect(ctx.auth?.user.id).toEqual(user.id);
           expect(info).toHaveBeenCalledWith(
             "authentication",
             "mPass corporate check inconclusive: established session kept",
@@ -2151,10 +1990,10 @@ describe("Authentication middleware - mPass edge trust", () => {
       );
 
       it("keeps the session when no token is forwarded", async () => {
-        const { user, state, error } = await establishedRequest();
+        const { user, ctx, error } = await establishedRequest();
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
       });
 
       it.each([
@@ -2166,14 +2005,14 @@ describe("Authentication middleware - mPass edge trust", () => {
           serveJwks(() => HttpResponse.json(jwks));
           const warn = vi.spyOn(Logger, "warn");
 
-          const { state, error } = await establishedRequest(token(claims));
+          const { ctx, error } = await establishedRequest(token(claims));
 
           expect(error).toHaveProperty("status", 401);
           expect(error).toHaveProperty(
             ["headers", "set-cookie"],
             expect.arrayContaining([expect.stringContaining("accessToken=;")])
           );
-          expect(state.auth).toBeUndefined();
+          expect(ctx.auth).toBeUndefined();
           expect(warn).toHaveBeenCalledWith(
             "mPass proxy login refused",
             expect.objectContaining({ reason })
@@ -2195,7 +2034,7 @@ describe("Authentication middleware - mPass edge trust", () => {
         const jwksHandler = serveJwks(() => HttpResponse.json(jwks));
         const user = await buildUser({ email: uniqueEmail() });
 
-        const { state, error } = await authenticate({
+        const { ctx, error } = await authenticate({
           headers: {
             "x-auth-request-access-token": token({
               "custom:corporate_id": "corp-7",
@@ -2205,7 +2044,7 @@ describe("Authentication middleware - mPass edge trust", () => {
         });
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
         expect(jwksHandler).not.toHaveBeenCalled();
       });
     });
@@ -2228,10 +2067,10 @@ describe("Authentication middleware - mPass edge trust", () => {
         const jwksHandler = serveJwks(() => HttpResponse.json(jwks));
         const warn = vi.spyOn(Logger, "warn");
 
-        const { state, error } = await edgeLogin(token());
+        const { ctx, error } = await edgeLogin(token());
 
         expect(error).toHaveProperty("status", 401);
-        expect(state.auth).toBeUndefined();
+        expect(ctx.auth).toBeUndefined();
         expect(jwksHandler).not.toHaveBeenCalled();
         expect(warn).toHaveBeenCalledWith(
           "mPass proxy login refused",
@@ -2242,10 +2081,10 @@ describe("Authentication middleware - mPass edge trust", () => {
       it("ends an established session", async () => {
         serveJwks(() => HttpResponse.json(jwks));
 
-        const { state, error } = await establishedRequest(token());
+        const { ctx, error } = await establishedRequest(token());
 
         expect(error).toHaveProperty("status", 401);
-        expect(state.auth).toBeUndefined();
+        expect(ctx.auth).toBeUndefined();
       });
     });
 
@@ -2268,12 +2107,12 @@ describe("Authentication middleware - mPass edge trust", () => {
       it("reads no corporate claims", async () => {
         serveJwks(() => HttpResponse.json(jwks));
 
-        const { user, state, error } = await edgeLogin(
+        const { user, ctx, error } = await edgeLogin(
           token({ "custom:is_corporate": "false" })
         );
 
         expect(error).toBeUndefined();
-        expect(state.auth.user.id).toEqual(user.id);
+        expect(ctx.auth?.user.id).toEqual(user.id);
       });
 
       it.each([
@@ -2285,10 +2124,10 @@ describe("Authentication middleware - mPass edge trust", () => {
           serveJwks(() => HttpResponse.json(jwks));
           const warn = vi.spyOn(Logger, "warn");
 
-          const { state, error } = await edgeLogin(accessToken);
+          const { ctx, error } = await edgeLogin(accessToken);
 
           expect(error).toHaveProperty("status", 401);
-          expect(state.auth).toBeUndefined();
+          expect(ctx.auth).toBeUndefined();
           expect(warn).toHaveBeenCalledWith(
             "mPass proxy login refused",
             expect.objectContaining({ reason })
