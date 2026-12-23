@@ -1,9 +1,11 @@
 import { Node } from "prosemirror-model";
 import { prosemirrorToYDoc } from "y-prosemirror";
+import * as Y from "yjs";
 import { schema } from "@server/editor";
 import { createContext } from "@server/context";
 import { Document, Event, Revision } from "@server/models";
 import { sequelize } from "@server/storage/database";
+import { DocumentHelper } from "@server/models/helpers/DocumentHelper";
 import { buildDocument, buildUser } from "@server/test/factories";
 import documentCollaborativeUpdater from "./documentCollaborativeUpdater";
 
@@ -37,6 +39,7 @@ describe("documentCollaborativeUpdater", () => {
 
     await documentCollaborativeUpdater({
       documentId: document.id,
+      stateGeneration: 0,
       ydoc,
       collaborators: { ids: [user.id] },
       isLastConnection: true,
@@ -73,6 +76,7 @@ describe("documentCollaborativeUpdater", () => {
 
     await documentCollaborativeUpdater({
       documentId: document.id,
+      stateGeneration: 0,
       ydoc,
       collaborators: { ids: [collaborator.id] },
       isLastConnection: true,
@@ -92,6 +96,31 @@ describe("documentCollaborativeUpdater", () => {
     expect(document.content?.content?.[0]?.content?.[0]?.text).toEqual(
       "Updated"
     );
+  });
+
+  it("persists when the stored editor version is invalid", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      teamId: user.teamId,
+      userId: user.id,
+      editorVersion: "invalid",
+    });
+    const { revisionCount } = document;
+
+    await documentCollaborativeUpdater({
+      documentId: document.id,
+      stateGeneration: 0,
+      ydoc: buildYDoc([
+        { type: "paragraph", content: [{ type: "text", text: "Updated" }] },
+      ]),
+      collaborators: { ids: [user.id] },
+      isLastConnection: true,
+      clientVersion: "2.0.0",
+    });
+
+    await document.reload();
+    expect(document.editorVersion).toEqual("2.0.0");
+    expect(document.revisionCount).toEqual(revisionCount + 1);
   });
 
   it("does not persist when content is unchanged", async () => {
@@ -114,6 +143,7 @@ describe("documentCollaborativeUpdater", () => {
 
     await documentCollaborativeUpdater({
       documentId: document.id,
+      stateGeneration: 0,
       ydoc,
       collaborators: { ids: [user.id] },
       isLastConnection: true,
@@ -122,6 +152,62 @@ describe("documentCollaborativeUpdater", () => {
 
     await document.reload();
     expect(document.updatedAt).toEqual(updatedAt);
+  });
+
+  it("keeps an API update that committed after the snapshot", async () => {
+    const user = await buildUser();
+    const paragraph = (text: string) => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    });
+    const initial = buildYDoc([paragraph("A"), paragraph("B")]);
+    const document = await buildDocument({
+      teamId: user.teamId,
+      userId: user.id,
+    });
+    await document.update({
+      state: Buffer.from(Y.encodeStateAsUpdate(initial)),
+    });
+
+    // The collaboration server takes a snapshot and an editor types in A.
+    const snapshot = new Y.Doc();
+    Y.applyUpdate(snapshot, Y.encodeStateAsUpdate(initial));
+    const fragment = snapshot.getXmlFragment("default");
+    const first = fragment.get(0) as Y.XmlElement;
+    (first.get(0) as Y.XmlText).insert(1, " typed");
+
+    // An API update to B commits before the snapshot is persisted.
+    DocumentHelper.applyToState(
+      document,
+      Node.fromJSON(schema, {
+        type: "doc",
+        content: [paragraph("A"), paragraph("B changed")],
+      })
+    );
+    await document.save();
+
+    await documentCollaborativeUpdater({
+      documentId: document.id,
+      stateGeneration: 0,
+      ydoc: snapshot,
+      collaborators: { ids: [user.id] },
+      isLastConnection: true,
+      clientVersion: null,
+    });
+
+    await document.reload();
+    const texts = document.content?.content?.map(
+      (node) => node.content?.[0]?.text
+    );
+    expect(texts).toEqual(["A typed", "B changed"]);
+
+    const { state } = await Document.unscoped().findByPk(document.id, {
+      attributes: ["state"],
+      rejectOnEmpty: true,
+    });
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, state!);
+    expect(stored.getXmlFragment("default").toString()).toContain("B changed");
   });
 
   it.each(["single", "multiple"])(
@@ -143,6 +229,7 @@ describe("documentCollaborativeUpdater", () => {
 
       await documentCollaborativeUpdater({
         documentId: document.id,
+        stateGeneration: 0,
         ydoc,
         collaborators: {
           ids: scenario === "single" ? [userB.id] : [userA.id, userB.id],
@@ -194,6 +281,7 @@ describe("documentCollaborativeUpdater", () => {
 
     await documentCollaborativeUpdater({
       documentId: document.id,
+      stateGeneration: 0,
       ydoc,
       collaborators: { ids: [user.id], sequence: 42 },
       isLastConnection: true,
@@ -219,12 +307,13 @@ describe("documentCollaborativeUpdater", () => {
     await expect(
       documentCollaborativeUpdater({
         documentId: document.id,
+        stateGeneration: 0,
         ydoc,
         collaborators: { ids: [user.id] },
         isLastConnection: true,
         clientVersion: null,
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ reset: false });
 
     await document.reload();
     expect(document.content?.content?.[0]?.content?.[0]?.text).toBe(
@@ -256,6 +345,7 @@ describe("documentCollaborativeUpdater", () => {
 
       const save = documentCollaborativeUpdater({
         documentId: document.id,
+        stateGeneration: 0,
         ydoc,
         collaborators: { ids: [user.id] },
         isLastConnection: true,
@@ -275,5 +365,121 @@ describe("documentCollaborativeUpdater", () => {
       "Saved while referenced"
     );
     ydoc.destroy();
+  });
+
+  describe("state generation", () => {
+    const text = (ydoc: Y.Doc) => {
+      const paragraph = ydoc
+        .get("default", Y.XmlFragment)
+        .get(0) as Y.XmlElement;
+      return paragraph.get(0) as Y.XmlText;
+    };
+
+    /**
+     * Build a ydoc whose state has the given length of deleted history.
+     * Without garbage collection, deleted text stays in the state.
+     */
+    const buildHistory = (length: number) => {
+      const ydoc = new Y.Doc({ gc: false });
+      Y.applyUpdate(
+        ydoc,
+        Y.encodeStateAsUpdate(
+          buildYDoc([
+            { type: "paragraph", content: [{ type: "text", text: "Hello" }] },
+          ])
+        )
+      );
+      text(ydoc).insert(5, "x".repeat(length));
+      text(ydoc).delete(5, length);
+      return ydoc;
+    };
+
+    it("replaces state that is over the maximum length", async () => {
+      const user = await buildUser();
+      const document = await buildDocument({
+        teamId: user.teamId,
+        userId: user.id,
+      });
+      const ydoc = buildHistory(1_600_000);
+
+      const result = await documentCollaborativeUpdater({
+        documentId: document.id,
+        stateGeneration: 0,
+        ydoc,
+        collaborators: { ids: [user.id] },
+        isLastConnection: true,
+        clientVersion: null,
+      });
+
+      expect(result).toEqual({ reset: true });
+      const reloaded = await Document.unscoped().findByPk(document.id, {
+        attributes: ["state", "stateGeneration", "content"],
+        rejectOnEmpty: true,
+      });
+      expect(reloaded.stateGeneration).toBe(1);
+      expect(reloaded.state?.length).toBeLessThan(1000);
+      expect(reloaded.content?.content?.[0]?.content?.[0]?.text).toBe("Hello");
+
+      const flattened = new Y.Doc();
+      Y.applyUpdate(flattened, reloaded.state ?? new Uint8Array());
+      expect(text(flattened).toString()).toBe("Hello");
+      flattened.destroy();
+      ydoc.destroy();
+    });
+
+    it("keeps large state that is under the maximum length", async () => {
+      const user = await buildUser();
+      const document = await buildDocument({
+        teamId: user.teamId,
+        userId: user.id,
+      });
+      const ydoc = buildHistory(1_100_000);
+
+      const result = await documentCollaborativeUpdater({
+        documentId: document.id,
+        stateGeneration: 0,
+        ydoc,
+        collaborators: { ids: [user.id] },
+        isLastConnection: true,
+        clientVersion: null,
+      });
+
+      expect(result).toEqual({ reset: false });
+      const reloaded = await Document.unscoped().findByPk(document.id, {
+        attributes: ["state", "stateGeneration"],
+        rejectOnEmpty: true,
+      });
+      expect(reloaded.stateGeneration).toBe(0);
+      expect(reloaded.state?.length).toBeGreaterThan(1_000_000);
+      ydoc.destroy();
+    });
+
+    it("does not persist state of an earlier generation", async () => {
+      const user = await buildUser();
+      const document = await buildDocument({
+        teamId: user.teamId,
+        userId: user.id,
+      });
+      await document.update({ stateGeneration: 1 });
+      const content = document.content;
+      const ydoc = buildYDoc([
+        { type: "paragraph", content: [{ type: "text", text: "Stale edit" }] },
+      ]);
+
+      const result = await documentCollaborativeUpdater({
+        documentId: document.id,
+        stateGeneration: 0,
+        ydoc,
+        collaborators: { ids: [user.id] },
+        isLastConnection: true,
+        clientVersion: null,
+      });
+
+      expect(result).toEqual({ reset: true });
+      await document.reload();
+      expect(document.content).toEqual(content);
+      expect(document.stateGeneration).toBe(1);
+      ydoc.destroy();
+    });
   });
 });

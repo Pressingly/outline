@@ -89,6 +89,13 @@ export default class UsersStore extends Store<User> {
     await this.actionOnUser("activate", user);
   };
 
+  signout = (user: User) =>
+    client.post(`/users.signout`, {
+      id: user.id,
+    });
+
+  signoutAll = () => client.post(`/users.signoutAll`);
+
   @action
   invite = async (
     invites: {
@@ -182,7 +189,7 @@ export default class UsersStore extends Store<User> {
     );
     const userIds = groupUsers.map((groupUser) => groupUser.userId);
     const users = this.activeOrInvited.filter(
-      (user) => !userIds.includes(user.id)
+      (user) => !user.isGuest && !userIds.includes(user.id)
     );
     return queriedUsers(users, query);
   };

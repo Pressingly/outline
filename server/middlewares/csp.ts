@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
-import type { Context, Next } from "koa";
+import type { Next } from "koa";
 import helmet from "koa-helmet";
 import { asyncNoop } from "es-toolkit";
 import { uniq } from "es-toolkit/compat";
 import env from "@server/env";
+import type { AppContext } from "@server/types";
 
 const getBucketOrigins = (): string[] => {
   if (env.AWS_S3_ACCELERATE_URL) {
@@ -59,7 +60,7 @@ interface CSPOptions {
  * @param ctx The Koa context of the current request.
  * @param sources The origins to allow.
  */
-export function allowScriptSrc(ctx: Context, sources: string[]) {
+export function allowScriptSrc(ctx: AppContext, sources: string[]) {
   ctx.state.cspScriptSrc = [...(ctx.state.cspScriptSrc ?? []), ...sources];
 }
 
@@ -70,7 +71,7 @@ export function allowScriptSrc(ctx: Context, sources: string[]) {
  * @param ctx The Koa context of the current request.
  * @param sources The origins to allow.
  */
-export function allowStyleSrc(ctx: Context, sources: string[]) {
+export function allowStyleSrc(ctx: AppContext, sources: string[]) {
   ctx.state.cspStyleSrc = [...(ctx.state.cspStyleSrc ?? []), ...sources];
 }
 
@@ -80,7 +81,7 @@ export function allowStyleSrc(ctx: Context, sources: string[]) {
  *
  * @param ctx The Koa context of the current request.
  */
-export function allowFraming(ctx: Context) {
+export function allowFraming(ctx: AppContext) {
   ctx.state.cspAllowFraming = true;
   ctx.remove("X-Frame-Options");
 }
@@ -130,7 +131,7 @@ export default function createCSPMiddleware(options?: CSPOptions) {
     objectSrc.push(cloudFrontOrigin);
   }
 
-  return async function cspMiddleware(ctx: Context, next: Next) {
+  return async function cspMiddleware(ctx: AppContext, next: Next) {
     ctx.state.cspNonce = crypto.randomBytes(16).toString("hex");
     ctx.state.cspScriptSrc = [];
     ctx.state.cspStyleSrc = [];
@@ -142,6 +143,9 @@ export default function createCSPMiddleware(options?: CSPOptions) {
       // allow additional sources for the response, see `allowScriptSrc` and
       // `allowStyleSrc`.
       if (!ctx.res.headersSent) {
+        // The Host header is untrusted. Koa returns an empty URL when it is invalid.
+        const { host } = ctx.request.URL;
+
         // The service worker is served from the same origin as the document,
         // which may be a custom domain that is not present in scriptSrc.
         const directives = {
@@ -154,7 +158,7 @@ export default function createCSPMiddleware(options?: CSPOptions) {
             // which is served under /static on the document host.. Scoped to
             // the /static path so only immutable build assets are permitted,
             // not ugc served elsewhere on the same origin.
-            `${ctx.host}/static/`,
+            ...(host ? [`${host}/static/`] : []),
             ...(options?.extraScriptSrc ?? []),
             ...(ctx.state.cspScriptSrc as string[]),
             env.DEVELOPMENT_UNSAFE_INLINE_CSP

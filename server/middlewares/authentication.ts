@@ -18,7 +18,7 @@ import { createContext } from "@server/context";
 import env from "@server/env";
 import Logger from "@server/logging/Logger";
 import { User, Team, ApiKey, OAuthAuthentication } from "@server/models";
-import { sequelize } from "@server/storage/database";
+import { optionalWrite, sequelize } from "@server/storage/database";
 import type { AppContext } from "@server/types";
 import { AuthenticationType } from "@server/types";
 import { JWT_COOKIE_TTL_DAYS } from "@server/utils/authentication";
@@ -89,7 +89,7 @@ type AuthInput = {
 export default function auth(options: AuthenticationOptions = {}) {
   return async function authMiddleware(ctx: AppContext, next: Next) {
     if (options.skip?.(ctx)) {
-      ctx.state.auth = {};
+      ctx.auth = {};
       return next();
     }
 
@@ -104,7 +104,7 @@ export default function auth(options: AuthenticationOptions = {}) {
       // A forwardauth session JWT replayed as a Bearer token must not be able
       // to mint itself a fresh long-lived cookie. The minted JWT also replaces
       // the internal fwd: marker as the request token, so handlers that decode
-      // ctx.state.auth.token (auth.info) see a real session JWT.
+      // ctx.auth.token (auth.info) see a real session JWT.
       if (transport === "proxy") {
         const expires = addDays(new Date(), JWT_COOKIE_TTL_DAYS);
         token = user.getSessionToken(expires, service);
@@ -119,12 +119,11 @@ export default function auth(options: AuthenticationOptions = {}) {
         });
       }
 
-      await Promise.all([
-        user.updateActiveAt(ctx),
-        user.team?.updateActiveAt(),
-      ]);
+      await optionalWrite(() =>
+        Promise.all([user.updateActiveAt(ctx), user.team?.updateActiveAt()])
+      );
 
-      ctx.state.auth = {
+      ctx.auth = {
         user,
         token,
         type,
@@ -173,7 +172,7 @@ export default function auth(options: AuthenticationOptions = {}) {
       // Credentials that are valid but insufficient are always surfaced,
       // otherwise the request would be silently downgraded to anonymous.
       if (options.optional && !(err instanceof httpErrors.Forbidden)) {
-        ctx.state.auth = {};
+        ctx.auth = {};
       } else {
         throw err;
       }
@@ -636,7 +635,7 @@ async function validateAuthentication(
     }
 
     scope = authentication.scope;
-    await authentication.updateActiveAt();
+    await optionalWrite(authentication.updateActiveAt);
   } else if (ApiKey.match(token)) {
     if (transport === "cookie") {
       throw AuthenticationError("API key must not be passed in the cookie");
@@ -678,7 +677,7 @@ async function validateAuthentication(
     }
 
     scope = apiKey.scope ?? ["*"];
-    await apiKey.updateActiveAt();
+    await optionalWrite(apiKey.updateActiveAt);
   } else if (transport === "proxy" && env.AUTH_TYPE === AUTH_TYPE_SSO) {
     type = AuthenticationType.APP;
     service = FORWARDAUTH_SERVICE;

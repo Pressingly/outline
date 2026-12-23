@@ -1,4 +1,5 @@
 import { faker } from "@faker-js/faker";
+import { subHours } from "date-fns";
 import { randomUUID } from "node:crypto";
 import { AUTH_TYPE_SSO } from "@shared/constants";
 import { Scope } from "@shared/types";
@@ -13,6 +14,7 @@ import {
 } from "@server/test/factories";
 import { MpassTestIssuer } from "@server/test/mpassTokens";
 import { getTestServer, setSelfHosted } from "@server/test/support";
+import ValidateSSOAccessTask from "@server/queues/tasks/ValidateSSOAccessTask";
 import { EDGE_SECRET_HEADER } from "@server/utils/mpassEdgeTrust";
 
 const server = getTestServer();
@@ -107,6 +109,28 @@ describe("#auth.info", () => {
       expect(res.headers.get("set-cookie")).toContain("accessToken=");
     });
   });
+
+  it.each([
+    ["passkeys", true],
+    ["email", false],
+    ["forwardauth", false],
+  ])(
+    "should check SSO access for a %s session: %s",
+    async (service, expected) => {
+      const schedule = vi.spyOn(ValidateSSOAccessTask.prototype, "schedule");
+      const user = await buildUser({
+        lastSignedInAt: subHours(new Date(), 2),
+      });
+      const res = await server.post("/api/auth.info", {
+        headers: {
+          Authorization: `Bearer ${user.getSessionToken(undefined, service)}`,
+        },
+      });
+      expect(res.status).toEqual(200);
+      expect(schedule.mock.calls.length > 0).toBe(expected);
+      schedule.mockRestore();
+    }
+  );
 
   it("should not return a collaboration token for an API key", async () => {
     const user = await buildUser();

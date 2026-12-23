@@ -1,4 +1,4 @@
-import { useDirection } from "@radix-ui/react-direction";
+import { useDirection } from "radix-ui/direction";
 import { throttle } from "es-toolkit/compat";
 import { observer } from "mobx-react";
 import { CloseIcon, MenuIcon, SidebarIcon } from "outline-icons";
@@ -12,6 +12,7 @@ import { breakpoint } from "@shared/styles/breakpoint";
 import useMeasure from "react-use-measure";
 import { HEADER_HEIGHT, MOBILE_TOUCH_TARGET } from "@shared/constants";
 import { depths, hover, s } from "@shared/styles";
+import { EditorStyleHelper } from "@shared/editor/styles/EditorStyleHelper";
 import { metaDisplay } from "@shared/utils/keyboard";
 import Button from "~/components/Button";
 import Fade from "~/components/Fade";
@@ -81,22 +82,40 @@ function Header({ left, title, actions, hasSidebar, className, ref }: Props) {
     });
   }, []);
 
+  const [wrapper, setWrapper] = React.useState<HTMLDivElement | null>(null);
+  const [breadcrumbs, setBreadcrumbs] = React.useState<Element | null>(null);
   const setBreadcrumbRef = React.useCallback(
     (node: HTMLDivElement | null) => {
       if (node?.firstElementChild) {
         breadcrumbsMeasureRef(node.firstElementChild as HTMLDivElement);
       }
+      setBreadcrumbs(node?.firstElementChild ?? null);
     },
     [breadcrumbsMeasureRef]
   );
 
-  const breadcrumbMakesCompact = breadcrumbsSize.width > size.width / 3;
-  const isCompact = size.width < 1000 || breadcrumbMakesCompact;
+  // useMeasure reports sizes after the first paint, measure before it so that
+  // the actions do not switch between compact and full on mount.
+  const [initialSize, setInitialSize] = React.useState({
+    width: 0,
+    breadcrumbs: 0,
+  });
+  React.useLayoutEffect(() => {
+    setInitialSize({
+      width: wrapper?.getBoundingClientRect().width ?? 0,
+      breadcrumbs: breadcrumbs?.getBoundingClientRect().width ?? 0,
+    });
+  }, [wrapper, breadcrumbs]);
+  const width = size.width || initialSize.width;
+  const breadcrumbsWidth = breadcrumbsSize.width || initialSize.breadcrumbs;
+
+  const breadcrumbMakesCompact = breadcrumbsWidth > width / 3;
+  const isCompact = width < 1000 || breadcrumbMakesCompact;
 
   return (
     <TooltipProvider>
       <Wrapper
-        ref={mergeRefs([ref, internalMeasureRef])}
+        ref={mergeRefs<HTMLDivElement>([ref, internalMeasureRef, setWrapper])}
         align="center"
         shrink={false}
         className={className}
@@ -168,6 +187,12 @@ function Header({ left, title, actions, hasSidebar, className, ref }: Props) {
 /** Height of the fade at the bottom of the mobile header background. */
 const HeaderFadeHeight = 64;
 
+/** Height of the fade below the desktop header background. */
+const DesktopFadeHeight = 30;
+
+/** Matches while a tab bar, table header or editor table header is stuck below the header. */
+const stuckBelow = `body:has([data-stuck], .${EditorStyleHelper.tableStickyHeader})`;
+
 /** Eased mask stops for a fade of the given height, so it has no visible start or end. */
 const fadeStops = (height: number) =>
   [1, 0.85, 0.5, 0.15, 0]
@@ -176,8 +201,6 @@ const fadeStops = (height: number) =>
         `rgb(0 0 0 / ${opacity}) calc(100% - ${height * (1 - index / (stops.length - 1))}px)`
     )
     .join(", ");
-
-const headerFadeStops = fadeStops(HeaderFadeHeight);
 
 /** Raised capsule that holds header buttons on mobile, like an iOS toolbar. */
 const mobilePill = css`
@@ -228,6 +251,10 @@ const Actions = styled(Flex)`
     gap: 0;
     margin-inline-start: auto;
 
+    /* Leaves room for the menu button; actions past the start edge are clipped. */
+    max-width: calc(100% - ${MOBILE_TOUCH_TARGET + 8}px);
+    overflow: hidden;
+
     &:not(:empty) {
       ${mobilePill}
       padding-inline: 10px;
@@ -236,6 +263,15 @@ const Actions = styled(Flex)`
     /* Touch targets overlap so icons sit closer than their 44px hit areas. */
     & > * {
       margin-inline: -4px;
+    }
+
+    /* A single action shows as a circle, like the menu button. */
+    &:has(> :only-child) {
+      padding-inline: 0;
+    }
+
+    & > :only-child {
+      margin-inline: 0;
     }
 
     && [data-variant] {
@@ -298,8 +334,25 @@ const Wrapper = styled(Flex)<WrapperProps>`
       pointer-events: none;
       `
       : `
-      background: ${transparentize(0.2, props.theme.background)};
-      backdrop-filter: blur(20px);
+      background: transparent;
+
+      /* The blurred background extends past the header and fades out, so content blends under it. */
+      &::before {
+        content: "";
+        position: absolute;
+        inset: 0 0 -${DesktopFadeHeight}px;
+        z-index: -1;
+        pointer-events: none;
+        background: ${transparentize(0.2, props.theme.background)};
+        backdrop-filter: blur(20px);
+        mask-image: linear-gradient(to bottom, ${fadeStops(DesktopFadeHeight)});
+      }
+
+      /* A stuck tab bar or table header continues the header, so the header is solid above it. */
+      ${stuckBelow} &::before {
+        inset: 0;
+        mask-image: none;
+      }
       `};
 
   padding: 6px 16px;
@@ -314,15 +367,6 @@ const Wrapper = styled(Flex)<WrapperProps>`
     ${fadeOnDesktopBackgrounded()}
   }
 
-  @supports (backdrop-filter: blur(20px)) {
-    ${(props) =>
-      !props.$passThrough &&
-      `
-      backdrop-filter: blur(20px);
-      background: ${transparentize(0.2, props.theme.background)};
-      `}
-  }
-
   @media print {
     display: none;
   }
@@ -331,37 +375,19 @@ const Wrapper = styled(Flex)<WrapperProps>`
     ${(props: WrapperProps & { theme: DefaultTheme }) =>
       !props.$passThrough &&
       `
-      background: transparent;
-      backdrop-filter: none;
+      /* iOS reads this color for the status bar. The clip leaves the visible background to the fade. */
+      background: ${props.theme.background};
+      -webkit-background-clip: text;
+      background-clip: text;
 
-      /* The blurred background extends past the header and fades out, so content blends under it. */
       &::before {
-        content: "";
-        position: absolute;
         inset: 0 0 -${HeaderFadeHeight / 2}px;
-        z-index: -1;
-        pointer-events: none;
-        background: ${transparentize(0.2, props.theme.background)};
-        backdrop-filter: blur(20px);
-        mask-image: linear-gradient(to bottom, ${headerFadeStops});
+        background: ${props.theme.background};
+        mask-image: linear-gradient(to bottom, ${fadeStops(HeaderFadeHeight)});
       }
 
-      /* A stuck tab bar or table header continues the header, so the header is solid above it. */
-      body:has([data-stuck]) &::before {
-        inset: 0;
-        background: ${props.theme.background};
+      ${stuckBelow} &::before {
         backdrop-filter: none;
-        mask-image: none;
-      }
-
-      /* iOS blurs the top of an installed web app unless the sticky header has a solid background. */
-      @media (display-mode: standalone) {
-        background: ${props.theme.background};
-
-        &::before {
-          background: ${props.theme.background};
-          mask-image: linear-gradient(to bottom, ${fadeStops(HeaderFadeHeight / 2)});
-        }
       }
       `}
   `};

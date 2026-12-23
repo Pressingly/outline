@@ -1,6 +1,6 @@
-import { observer } from "mobx-react";
-import { MoonIcon, SunIcon, SubscribeIcon } from "outline-icons";
-import { useState } from "react";
+import { useKBar } from "kbar";
+import { SearchIcon, SubscribeIcon } from "outline-icons";
+import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Action } from "~/components/Actions";
 import Button from "~/components/Button";
@@ -11,44 +11,37 @@ import {
 } from "~/components/primitives/Popover";
 import Tooltip from "~/components/Tooltip";
 import { ShareSubscribeForm } from "./ShareSubscribeForm";
-import useStores from "~/hooks/useStores";
-import { Theme } from "~/stores/UiStore";
+import useMobile from "~/hooks/useMobile";
 
-export const AppearanceAction = observer(() => {
+/**
+ * A header button that opens search on public shares, shown only on mobile
+ * where the sidebar search button is hidden.
+ */
+export function SearchAction() {
   const { t } = useTranslation();
-  const { ui } = useStores();
-  const { resolvedTheme, themeOverride } = ui;
+  const { query } = useKBar();
+  const isMobile = useMobile();
 
-  // Hide when theme is locked via query parameter
-  if (themeOverride) {
+  const handleClick = useCallback(() => {
+    query.toggle();
+  }, [query]);
+
+  if (!isMobile) {
     return null;
   }
 
   return (
     <Action>
-      <Tooltip
-        content={
-          resolvedTheme === "light" ? t("Switch to dark") : t("Switch to light")
-        }
-        side="bottom"
-      >
-        <Button
-          icon={resolvedTheme === "light" ? <SunIcon /> : <MoonIcon />}
-          onClick={() =>
-            ui.setTheme(resolvedTheme === "light" ? Theme.Dark : Theme.Light)
-          }
-          aria-label={
-            resolvedTheme === "light"
-              ? t("Switch to dark")
-              : t("Switch to light")
-          }
-          neutral
-          borderOnHover
-        />
-      </Tooltip>
+      <Button
+        icon={<SearchIcon />}
+        onClick={handleClick}
+        aria-label={t("Search")}
+        neutral
+        borderOnHover
+      />
     </Action>
   );
-});
+}
 
 export function SubscribeAction({
   shareId,

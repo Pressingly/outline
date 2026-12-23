@@ -23,7 +23,9 @@ import useMaxHeight from "~/hooks/useMaxHeight";
 import useStores from "~/hooks/useStores";
 import useThrottledCallback from "~/hooks/useThrottledCallback";
 import { GroupMembersPopover } from "./GroupMembersPopover";
+import { InviteFooterHeight } from "./InviteFooter";
 import { InviteIcon, ListItem } from "./ListItem";
+import { stopPropagation } from "~/utils/events";
 
 type Suggestion = IAvatar & {
   id: string;
@@ -34,6 +36,10 @@ type Props = {
   document?: Document;
   /** The collection being shared. */
   collection?: Collection;
+  /** Whether to suggest the current user when sharing a document. */
+  includeSelf?: boolean;
+  /** Whether to only suggest users that can be owners, without groups. */
+  ownersOnly?: boolean;
   /** The search query to filter users by. */
   query: string;
   /** A list of pending user ids that have not yet been invited. */
@@ -51,6 +57,8 @@ type Props = {
 export const Suggestions = observer(function Suggestions({
   document,
   collection,
+  includeSelf,
+  ownersOnly,
   query,
   pendingIds,
   addPendingId,
@@ -66,6 +74,8 @@ export const Suggestions = observer(function Suggestions({
   const { maxHeight } = useMaxHeight({
     elementRef: containerRef,
     maxViewportPercentage: 70,
+    // Leave room for the invite footer, which shows while people are pending.
+    margin: pendingIds.length ? 16 + InviteFooterHeight : 16,
   });
 
   const fetchUsersByQuery = useThrottledCallback(
@@ -97,11 +107,15 @@ export const Suggestions = observer(function Suggestions({
       document
         ? users
             .notInDocument(document.id, query)
-            .filter((u) => u.id !== user.id)
+            .filter((u) => includeSelf || u.id !== user.id)
         : collection
           ? users.notInCollection(collection.id, query)
           : users.activeOrInvited
-    ).filter((u) => !u.isSuspended);
+    ).filter((u) => !u.isSuspended && (!ownersOnly || u.isAdmin || u.isMember));
+
+    if (ownersOnly) {
+      return filtered;
+    }
 
     if (isEmail(query) && !users.getByEmail(query)) {
       filtered.push(getSuggestionForEmail(query));
@@ -128,6 +142,8 @@ export const Suggestions = observer(function Suggestions({
     document?.members,
     collection?.id,
     user.id,
+    includeSelf,
+    ownersOnly,
     query,
     t,
   ]);
@@ -153,7 +169,7 @@ export const Suggestions = observer(function Suggestions({
       return {
         title: suggestion.name,
         subtitle: (
-          <span onClick={(ev) => ev.stopPropagation()}>
+          <span onClick={stopPropagation}>
             <GroupMembersPopover group={suggestion}>
               <StyledButtonLink>
                 {t("{{ count }} member", {
@@ -178,12 +194,14 @@ export const Suggestions = observer(function Suggestions({
   }
 
   const isEmpty = suggestions.length === 0;
+  const showNoMatches = isEmpty && !!query;
   const pendingIdSet = new Set(pendingIds);
   const suggestionsWithPending = suggestions.filter(
     (u) => !pendingIdSet.has(u.id)
   );
 
-  if (users.isFetching && isEmpty && neverRenderedList.current) {
+  const { isFetching } = users.fetchPage.query({ query });
+  if (isFetching && isEmpty && neverRenderedList.current) {
     return <Placeholder />;
   }
 
@@ -224,7 +242,7 @@ export const Suggestions = observer(function Suggestions({
             />
           )),
           pending.length > 0 &&
-            (suggestionsWithPending.length > 0 || isEmpty) && (
+            (suggestionsWithPending.length > 0 || showNoMatches) && (
               <Separator key="separator" />
             ),
           ...suggestionsWithPending.map((suggestion) => (
@@ -243,7 +261,7 @@ export const Suggestions = observer(function Suggestions({
               actions={<InviteIcon />}
             />
           )),
-          isEmpty && (
+          showNoMatches && (
             <Empty key="empty" style={{ marginTop: 22 }}>
               {t("No matches")}
             </Empty>
