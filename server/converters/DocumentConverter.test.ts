@@ -1,4 +1,5 @@
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import fs from "fs-extra";
 import { buildZip } from "@server/test/support";
 import { DocumentConverter } from "./DocumentConverter";
@@ -22,6 +23,14 @@ const BASIC_BUNDLE = {
   "Note.textbundle/text.markdown":
     "# My Note\n\nHello world!\n\n![a photo](assets/image.png)\n",
   "Note.textbundle/assets/image.png": PNG_PIXEL,
+};
+
+/** The smallest set of parts that mammoth can convert. */
+const MINIMAL_DOCX = {
+  "_rels/.rels":
+    '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+  "word/document.xml":
+    '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello world</w:t></w:r></w:p></w:body></w:document>',
 };
 
 describe("DocumentConverter", () => {
@@ -99,6 +108,20 @@ Jane,24,LA,`;
         // Should not have trailing empty column
         expect(result.text).not.toContain("| city |  |");
         expect(result.text).not.toContain("| city | |");
+      });
+
+      it("should trim many trailing empty columns", async () => {
+        const commas = ",".repeat(200_000);
+        const csv = `name,age${commas}\nJohn,25${commas}`;
+
+        const result = await DocumentConverter.convert(
+          csv,
+          "test.csv",
+          "text/csv"
+        );
+
+        expect(result.text).toContain("| name | age |");
+        expect(result.text).toMatch(/\| John \| 25\s*\|$/);
       });
 
       it("should preserve intentionally empty cells at end of rows", async () => {
@@ -180,6 +203,109 @@ John,25`;
         ).rejects.toMatchObject({
           id: "import_error",
           message: "The Word document could not be read",
+        });
+      });
+
+      it("should convert a Word document", async () => {
+        const result = await DocumentConverter.convert(
+          await fixture("images.docx"),
+          "images.docx",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+
+        expect(result.text.length).toBeGreaterThan(0);
+      });
+
+      it("should reject a Word document that is too large when uncompressed", async () => {
+        // The main part is found through relationships, so any name is valid.
+        const docx = await buildZip({
+          "word/media/image1.png": "a".repeat(11 * 1024 * 1024),
+        });
+
+        await expect(
+          DocumentConverter.convert(
+            docx,
+            "test.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          )
+        ).rejects.toMatchObject({
+          id: "import_error",
+          message: "The Word document is too large to import when uncompressed",
+        });
+      });
+
+      it("should reject a Word document with too much XML", async () => {
+        // Random text compresses poorly, so it stays under the expansion limit.
+        const docx = await buildZip({
+          ...MINIMAL_DOCX,
+          "word/document.xml": randomBytes(8 * 1024 * 1024).toString("base64"),
+        });
+
+        await expect(
+          DocumentConverter.convert(
+            docx,
+            "test.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          )
+        ).rejects.toMatchObject({
+          id: "import_error",
+          message: "The Word document is too large to import when uncompressed",
+        });
+      });
+
+      it("should not read embedded objects in a Word document", async () => {
+        const docx = await buildZip({
+          ...MINIMAL_DOCX,
+          "word/embeddings/object1.bin": "a".repeat(11 * 1024 * 1024),
+        });
+
+        const result = await DocumentConverter.convert(
+          docx,
+          "test.docx",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+
+        expect(result.text).toContain("Hello world");
+      });
+
+      it("should reject a Word document whose entries share stored data", async () => {
+        // One stored entry, then many directory records that point to it.
+        const data = Buffer.alloc(100_000, "a");
+        const local = Buffer.alloc(30 + 1);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt32LE(data.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(1, 26);
+        local.write("a", 30);
+
+        const records = Array.from({ length: 200 }, (_, i) => {
+          const name = `word/media/${i}.bin`;
+          const record = Buffer.alloc(46 + name.length);
+          record.writeUInt32LE(0x02014b50, 0);
+          record.writeUInt32LE(data.length, 20);
+          record.writeUInt32LE(data.length, 24);
+          record.writeUInt16LE(name.length, 28);
+          record.write(name, 46);
+          return record;
+        });
+        const directory = Buffer.concat(records);
+
+        const end = Buffer.alloc(22);
+        end.writeUInt32LE(0x06054b50, 0);
+        end.writeUInt16LE(records.length, 8);
+        end.writeUInt16LE(records.length, 10);
+        end.writeUInt32LE(directory.length, 12);
+        end.writeUInt32LE(local.length + data.length, 16);
+
+        await expect(
+          DocumentConverter.convert(
+            Buffer.concat([local, data, directory, end]),
+            "test.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          )
+        ).rejects.toMatchObject({
+          id: "import_error",
+          message: "The Word document is too large to import when uncompressed",
         });
       });
     });
@@ -268,6 +394,21 @@ John,25`;
         expect(result.text).toContain("__after__");
         expect(result.text).toContain("__styled__");
       });
+
+      it("should convert pre blocks to code blocks", async () => {
+        const code = 'def greet(name):\n    print("hello", name)\n    return 1';
+        const html = `<pre><code><span>def</span> greet(name):\n    print("hello", name)\n    return 1</code></pre><pre>a = 1\n  b = 2</pre><pre><code>c = 3</code>\n<code>d = 4</code></pre>`;
+        const result = await DocumentConverter.convert(
+          html,
+          "test.html",
+          "text/html"
+        );
+
+        expect(result.text).toMatch(/```\w*\n/);
+        expect(result.text).toContain(code + "\n```");
+        expect(result.text).toContain("a = 1\n  b = 2\n```");
+        expect(result.text).toContain("c = 3\nd = 4\n```");
+      });
     });
 
     describe("mhtml", () => {
@@ -298,6 +439,36 @@ John,25`;
 
         expect(result.title).toEqual("Heading 1");
         expect(result.text).toContain("Text paragraph with a logo below");
+      });
+
+      it("should not inline a part when its references exceed the size budget", async () => {
+        const content = [
+          "MIME-Version: 1.0",
+          'Content-Type: multipart/related; boundary="B"',
+          "",
+          "--B",
+          "Content-Type: text/html",
+          "Content-Location: http://x/index.html",
+          "",
+          `<html><body><p>${"q".repeat(60_000)}</p></body></html>`,
+          "--B",
+          "Content-Type: image/png",
+          "Content-Transfer-Encoding: base64",
+          "Content-Location: q",
+          "",
+          Buffer.alloc(1024).toString("base64"),
+          "--B--",
+          "",
+        ].join("\r\n");
+
+        const result = await DocumentConverter.convert(
+          content,
+          "amplify.mhtml",
+          "multipart/related"
+        );
+
+        expect(result.text).not.toContain("data:image/png");
+        expect(result.text).toContain("q".repeat(1000));
       });
 
       it("should throw a clean error for a malformed archive", async () => {

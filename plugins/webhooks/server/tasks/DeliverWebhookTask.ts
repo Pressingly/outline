@@ -152,10 +152,10 @@ export default class DeliverWebhookTask extends BaseTask<Props> {
       return;
     }
 
-    // Checked again, as a document can move into a personal collection after
-    // the delivery was queued.
-    if (await WebhookEventHelper.isInPersonalCollection(event)) {
-      Logger.info("task", `Skipped webhook for personal collection event`, {
+    // Checked again, as a document can move into a personal collection or be
+    // unpublished after the delivery was queued.
+    if (await WebhookEventHelper.isHiddenFromAdmins(event)) {
+      Logger.info("task", `Skipped webhook for event hidden from admins`, {
         event: event.name,
         subscriptionId: subscription.id,
       });
@@ -220,6 +220,10 @@ export default class DeliverWebhookTask extends BaseTask<Props> {
         return;
       case "documents.update.delayed":
       case "documents.update.debounced":
+      case "documents.add_owner":
+      case "documents.remove_owner":
+      case "collections.add_owner":
+      case "collections.remove_owner":
       case "documents.empty_trash":
         // Ignored
         return;

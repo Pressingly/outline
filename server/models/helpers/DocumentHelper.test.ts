@@ -1,3 +1,4 @@
+import { version as katexVersion } from "katex";
 import Revision from "@server/models/Revision";
 import { buildCollection, buildDocument } from "@server/test/factories";
 import { ChangesetHelper } from "@shared/editor/lib/ChangesetHelper";
@@ -177,6 +178,39 @@ describe("DocumentHelper", () => {
     });
   });
 
+  describe("toStaticHTML", () => {
+    it("should remove comment marks", async () => {
+      const document = await buildDocument({
+        text: "hello",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: "hello",
+                  marks: [
+                    {
+                      type: "comment",
+                      attrs: { id: "comment-123", userId: "user-123" },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      const html = await DocumentHelper.toStaticHTML(document);
+      expect(html).toContain("hello");
+      expect(html).not.toContain("comment-123");
+      expect(html).not.toContain("user-123");
+    });
+  });
+
   describe("toHTML", () => {
     it("should return html", async () => {
       const document = await buildDocument({
@@ -215,13 +249,25 @@ describe("DocumentHelper", () => {
       expect(result).not.toMatch(/<script[^>]*nonce="/);
     });
 
+    it("should render mermaid diagrams to inline SVG", async () => {
+      const document = await buildDocument({
+        text: "```mermaid\ngraph TD;\nA-->B;\n```\n\n```mermaid\nnot a diagram\n```",
+      });
+      const result = await DocumentHelper.toHTML(document, {
+        includeTitle: false,
+        includeStyles: false,
+        includeMermaid: true,
+      });
+      expect(result.match(/<svg/g)).toHaveLength(1);
+    });
+
     it("should render math and include the KaTeX stylesheet", async () => {
       const document = await buildDocument({
         text: "Inline $E=mc^2$ and block:\n\n$$\n\\frac{1}{2}\n$$\n",
       });
       const result = await DocumentHelper.toHTML(document);
       expect(result).toContain('class="katex"');
-      expect(result).toContain("katex.min.css");
+      expect(result).toContain(`katex@${katexVersion}/dist/katex.min.css`);
     });
 
     it("should not include the KaTeX stylesheet without math", async () => {
@@ -614,6 +660,111 @@ describe("DocumentHelper", () => {
         TextEditMode.Prepend
       );
       expect(result.text).toBe("x\n\nExisting");
+    });
+
+    it("should not change the next block when findText ends with a newline", async () => {
+      const document = await buildDocument({
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Intro line" }],
+            },
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: "Commented",
+                  marks: [
+                    { type: "comment", attrs: { id: "c1", userId: "u1" } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      const result = DocumentHelper.applyMarkdownToDocument(
+        document,
+        "New line\n",
+        TextEditMode.Patch,
+        "Intro line\n"
+      );
+
+      const [first, second] = result.content?.content ?? [];
+      expect(first.content?.[0].text).toBe("New line");
+      expect(second.content?.[0].marks?.[0].attrs?.id).toBe("c1");
+    });
+
+    it("should keep the next block id when findText ends with a newline", async () => {
+      const document = await buildDocument({
+        content: {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "a" }] },
+            {
+              type: "checkbox_list",
+              attrs: { id: "list-1" },
+              content: [
+                {
+                  type: "checkbox_item",
+                  attrs: { checked: false },
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "a" }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      const result = DocumentHelper.applyMarkdownToDocument(
+        document,
+        "a\n",
+        TextEditMode.Patch,
+        "a\n"
+      );
+
+      expect(result.content?.content?.[0].content?.[0].text).toBe("a");
+      expect(result.content?.content?.[1].attrs?.id).toBe("list-1");
+    });
+
+    it("should remove the separator when the replacement drops it", async () => {
+      const removed = DocumentHelper.applyMarkdownToDocument(
+        await buildDocument({ text: "Alpha\n\nBeta" }),
+        "",
+        TextEditMode.Patch,
+        "Alpha\n\n"
+      );
+      const merged = DocumentHelper.applyMarkdownToDocument(
+        await buildDocument({ text: "Alpha\n\nBeta" }),
+        "Prefix ",
+        TextEditMode.Patch,
+        "Alpha\n\n"
+      );
+
+      expect(removed.text).toBe("Beta");
+      expect(merged.text).toBe("Prefix Beta");
+    });
+
+    it("should change the block type when findText ends with a newline", async () => {
+      const document = await buildDocument({ text: "Intro\n\nOutro" });
+
+      const result = DocumentHelper.applyMarkdownToDocument(
+        document,
+        "# Heading\n",
+        TextEditMode.Patch,
+        "Intro\n"
+      );
+
+      expect(result.text).toBe("# Heading\n\nOutro");
     });
   });
 

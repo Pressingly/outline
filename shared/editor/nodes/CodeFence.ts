@@ -63,6 +63,7 @@ import {
 import { EditorStyleHelper } from "../styles/EditorStyleHelper";
 import { getMarkRange } from "../queries/getMarkRange";
 import { isInCode } from "../queries/isInCode";
+import { getEventTargetElement } from "../lib/eventTarget";
 import { CodeFenceView } from "./CodeFenceView";
 import Node from "./Node";
 
@@ -264,6 +265,21 @@ export default class CodeFence extends Node<CodeFenceOptions> {
             language: dom.dataset.language,
             wrap: dom.classList.contains("with-line-wrap"),
           }),
+        },
+        {
+          tag: "pre",
+          preserveWhitespace: "full",
+          getAttrs: (dom: HTMLElement) => {
+            // Single-line content stays inline, see the "code" rule below.
+            if (!dom.textContent?.includes("\n")) {
+              return false;
+            }
+            return {
+              language:
+                dom.dataset.language ??
+                dom.querySelector("code")?.dataset.language,
+            };
+          },
         },
         {
           tag: "code",
@@ -618,8 +634,7 @@ export default class CodeFence extends Node<CodeFenceOptions> {
         props: {
           handleDOMEvents: {
             mousedown: (view: EditorView, event: MouseEvent) => {
-              const target = event.target as HTMLElement;
-              const button = target.closest(
+              const button = getEventTargetElement(event)?.closest(
                 `.${EditorStyleHelper.codeBlockToggle}`
               );
               if (!button) {

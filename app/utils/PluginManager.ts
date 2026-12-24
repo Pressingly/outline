@@ -6,6 +6,7 @@ import type {
   IntegrationSettings,
   IntegrationType,
   MentionType,
+  PlanFeature,
 } from "@shared/types";
 import type Integration from "~/models/Integration";
 import type Team from "~/models/Team";
@@ -29,7 +30,7 @@ export enum Hook {
 /**
  * A map of plugin types to their values, each plugin type has a different shape of value.
  */
-type PluginValueMap = {
+export type PluginValueMap = {
   [Hook.Settings]: {
     /** The group in settings sidebar this plugin belongs to. */
     group: string;
@@ -43,6 +44,10 @@ type PluginValueMap = {
     description?: string;
     /** Whether the plugin is enabled in the current context. */
     enabled?: (team: Team, user: User) => boolean;
+    /** The plan feature needed for this page. Without it, an upsell page shows instead. */
+    entitlement?: PlanFeature;
+    /** Whether the page is only an upsell, removed when a real page needs the same entitlement. */
+    placeholder?: boolean;
   };
   [Hook.Imports]: {
     /** The title of the import. */
@@ -51,8 +56,11 @@ type PluginValueMap = {
     subtitle: string;
     /** An icon to denote the kind of import. */
     icon: React.ReactElement;
-    /** Trigger for the import. */
-    action: React.ReactElement;
+    /**
+     * A hook that returns the handler that starts the import, and the reason
+     * the import is unavailable, if any.
+     */
+    useAction: () => { onClick: () => void; disabledReason?: string };
   };
   [Hook.Icon]: React.ElementType;
   [Hook.MentionProvider]: {

@@ -1,5 +1,5 @@
 import { Blob } from "node:buffer";
-import { mkdir, unlink, rmdir } from "node:fs/promises";
+import { mkdir, open, unlink, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,7 +10,7 @@ import JWT from "jsonwebtoken";
 import safeResolvePath from "resolve-path";
 import { toError } from "@shared/utils/error";
 import env from "@server/env";
-import { InternalError, ValidationError } from "@server/errors";
+import { ValidationError } from "@server/errors";
 import Logger from "@server/logging/Logger";
 import { getTokenFromCookie } from "@server/utils/csrf";
 import BaseStorage from "./BaseStorage";
@@ -86,6 +86,14 @@ export default class LocalStorage extends BaseStorage {
 
     await pipeline(src, fs.createWriteStream(filePath));
 
+    // Ensure flush to disk
+    const handle = await open(filePath, "r+");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+
     return this.getUrlForKey(key);
   };
 
@@ -145,7 +153,8 @@ export default class LocalStorage extends BaseStorage {
     const filePath = this.getFilePath(key);
     const exists = await fs.pathExists(filePath);
     if (!exists) {
-      throw InternalError(`File not found at ${key}`);
+      Logger.info("utils", "File not found in local storage", { key });
+      return null;
     }
 
     if (range) {

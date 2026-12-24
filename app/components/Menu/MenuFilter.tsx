@@ -1,4 +1,4 @@
-import { VISUALLY_HIDDEN_STYLES } from "@radix-ui/react-visually-hidden";
+import { VISUALLY_HIDDEN_STYLES } from "radix-ui/visually-hidden";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
@@ -200,7 +200,10 @@ export function MenuFilter({ query, onChange }: Props) {
   );
 
   return (
-    <Wrapper style={isActive ? undefined : VISUALLY_HIDDEN_STYLES}>
+    <Wrapper
+      style={isActive ? undefined : VISUALLY_HIDDEN_STYLES}
+      data-menu-hidden={isActive ? undefined : ""}
+    >
       <Input
         value={query ?? ""}
         onChange={handleChange}

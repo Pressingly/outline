@@ -12,7 +12,6 @@ import { Router } from "react-router-dom";
 import stores from "~/stores";
 import Analytics from "~/components/Analytics";
 import Dialogs from "~/components/Dialogs";
-import Presentation from "~/components/Presentation";
 import ErrorBoundary from "~/components/ErrorBoundary";
 import PageTheme from "~/components/PageTheme";
 import ScrollToTop from "~/components/ScrollToTop";
@@ -84,7 +83,6 @@ if (element) {
                         </ScrollToTop>
                         <Toasts />
                         <Dialogs />
-                        <Presentation />
                         <Desktop />
                       </PageScroll>
                     </LazyMotion>
@@ -109,20 +107,6 @@ if (element) {
     element.__reactRoot.render(<App />);
   });
 }
-
-window.addEventListener("load", async () => {
-  // installation does not use Google Analytics, or tracking is blocked on client
-  // no point loading the rest of the analytics bundles
-  if (!env.GOOGLE_ANALYTICS_ID || !window.ga) {
-    return;
-  }
-  await import("~/utils/autotrack");
-  window.ga("require", "outboundLinkTracker");
-  window.ga("require", "urlChangeTracker");
-  window.ga("require", "eventTracker", {
-    attributePrefix: "data-",
-  });
-});
 
 // Skip registration on public share views, anonymous visitors gain nothing
 // from having the app precached.
